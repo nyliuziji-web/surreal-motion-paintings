@@ -1,0 +1,6 @@
+node_modules/
+__pycache__/
+.venv/
+qa/
+交付/
+moon.png

@@ -1,0 +1,987 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>撤火</title>
+<style>html,body{height:100%;margin:0;background:#151717}body{display:grid;place-items:center}canvas,#art{display:block;width:min(100vw,156.25vh);height:auto;aspect-ratio:1500/960}svg{display:block;width:100%;height:100%}#art{position:relative}.blackout{position:absolute;inset:0;background:#111817;pointer-events:none}label{position:fixed;bottom:1rem;left:50%;transform:translateX(-50%);font:14px system-ui;color:#fff;background:#151717e8;padding:.6rem 1rem;border-radius:4px}input{vertical-align:middle}</style>
+<div id="art"></div><script>
+'use strict';
+const params=new URLSearchParams(location.search),outputWidth=Number(params.get('w'))||1500;
+
+/* Drawing tools. The strokes follow chosen paths, and the timber grain follows its board. */
+const layers={};
+const geom={
+  point(c,t){
+    const s=1-t;
+    return [s*s*s*c[0]+3*s*s*t*c[2]+3*s*t*t*c[4]+t*t*t*c[6],s*s*s*c[1]+3*s*s*t*c[3]+3*s*t*t*c[5]+t*t*t*c[7]];
+  },
+  normal(c,t){
+    const s=1-t,dx=3*(s*s*(c[2]-c[0])+2*s*t*(c[4]-c[2])+t*t*(c[6]-c[4])),dy=3*(s*s*(c[3]-c[1])+2*s*t*(c[5]-c[3])+t*t*(c[7]-c[5]));
+    const m=Math.hypot(dx,dy)||1;return [-dy/m,dx/m];
+  },
+  at(c,t,side=0){
+    const p=this.point(c,t),n=this.normal(c,t);return [p[0]+n[0]*side,p[1]+n[1]*side];
+  },
+  fmtPt(p){return p.map(n=>+n.toFixed(2)).join(' ')},
+  poly(points,close=false){return 'M'+points.map(p=>this.fmtPt(p)).join('L')+(close?'Z':'')},
+  stroke(a,c,width,colour,seed,opts={}){
+    const r=a.seeded(seed), left=[],right=[],n=Math.max(16,Math.ceil(Math.hypot(c[0]-c[6],c[1]-c[7])/6));
+    const start=opts.start||0,end=opts.end||1, phase=r()*7, lateral=opts.lateral||0,tilt=.68+r()*.46;
+    for(let j=0;j<=n;j++){
+      const v=j/n,t=start+(end-start)*v,e=Math.max(0,Math.sin(Math.PI*Math.pow(v,tilt)));
+      const offset=lateral+Math.sin(t*9.2+phase)*width*.075+Math.sin(t*17.6+phase)*width*.045;
+      const radius=width*.5*Math.pow(e,opts.round||.67);
+      left.push(this.at(c,t,offset+radius*(.88+r()*.22)));right.push(this.at(c,t,offset-radius*(.91+r()*.18)));
+    }
+    a.path(this.poly(left.concat(right.reverse()),true),colour,{opacity:opts.opacity??1});
+  },
+  bristles(a,c,width,count,seed,colours){
+    const r=a.seeded(seed);
+    for(let j=0;j<count;j++){
+      const start=r()*.73, len=Math.min(1-start,.05+Math.pow(r(),1.45)*.64);
+      const mid=(start+len*.5), envelope=Math.pow(Math.sin(Math.PI*mid),.6);
+      const side=(r()-.5)*width*envelope, hair=(r()<.77?.19:.45)+r()*(width<10?.75:1.35);
+      this.stroke(a,c,hair,colours[j%colours.length],seed+j+1,{start,end:start+len,lateral:side,opacity:.27+.48*r()});
+    }
+  },
+  pointLine(x0,y0,x1,y1,t){return [x0+(x1-x0)*t,y0+(y1-y0)*t]},
+  wood(a,x,y,w,h,seed,light,dark){
+    const r=a.seeded(seed), knotX=x+w*(.20+r()*.62),knotY=y+h*(.27+r()*.52),spout=w*(.10+r()*.12);
+    const lines=Math.ceil(w/2.5),field=r()*6,period=42+r()*58;
+    for(let i=0;i<lines;i++){
+      const base=x+(i+r()*.8)/lines*w;
+      const y0=y+r()*h*.67,len=h*(.11+Math.pow(r(),.77)*.8);
+      const yy=Math.max(y,y0-len*.2), stop=Math.min(y+h,yy+len), arr=[];
+      for(let j=0;j<14;j++){
+        const py=yy+(stop-yy)*j/13,dx=base-knotX, dy=py-knotY;
+        const flare=Math.sign(dx)*spout*Math.exp(-Math.abs(dx)/Math.max(5,w*.28)-dy*dy/(h*h*.016));
+        const wave=Math.sin(py/period+base*.022+field)*(.55+w*.025)+Math.sin(py/21+field+base*.052)*.42;
+        arr.push([base+flare+wave,py]);
+      }
+      a.stroke(this.poly(arr),r()<.43?light:dark,.22+r()*.55,{opacity:.16+r()*.45});
+    }
+    for(let k=0;k<3;k++){
+      const kw=spout*(.16+k*.26),kh=kw*(2.7+r()*.48);
+      const d='M'+a.fmt(knotX)+' '+a.fmt(knotY-kh)+' q'+a.fmt(kw*1.7)+' '+a.fmt(kh*.73)+' 0 '+a.fmt(2*kh)+' q'+a.fmt(-kw*1.55)+' '+a.fmt(-kh*.78)+' 0 '+a.fmt(-2*kh);
+      a.stroke(d,dark,.4+r()*.55,{opacity:.47});
+    }
+  },
+  bolt(a,x,y,r,base='#343a32',shine='#cbb08b'){
+    a.ellipse(x+.42,y+.55,r*1.15,r*1.08,base,{opacity:.65});
+    a.ellipse(x,y,r,r*.9,base);a.stroke('M'+a.fmt(x-r*.63)+' '+a.fmt(y-r*.15)+'q'+a.fmt(r*.18)+' '+a.fmt(-r*.64)+' '+a.fmt(r*1.05)+' '+a.fmt(-r*.48),shine,Math.max(.25,r*.34),{opacity:.86});
+    if(r>1.6)a.line(x-r*.52,y+r*.26,x+r*.49,y-r*.22,'#242b26',r*.26);
+  },
+  lathe(a,x,y,r){
+    a.ellipse(x,y,r,r*1.16,'#292f2c');a.ellipse(x-.6,y-.15,r*.81,r*.96,'#45493e');
+    a.ellipse(x+.4,y+.65,r*.64,r*.77,'#292f2b');a.ellipse(x+.15,y,r*.41,r*.51,'#767662');a.ellipse(x+.45,y+.15,r*.23,r*.27,'#353b34');
+    a.stroke('M'+a.fmt(x-r*.72)+' '+a.fmt(y+r*.64)+'q'+a.fmt(r*.43)+' '+a.fmt(r*.59)+' '+a.fmt(r*1.04)+' '+a.fmt(r*.26),'#ac9872',.7,{opacity:.72});
+  }
+};
+layers.materials=function(a){
+  const r=a.seeded(19478211),N=5,grps=Array.from({length:N},()=>[]);
+  for(let i=0;i<1750;i++){
+    const x=r()*207,y=r()*181,s=.12+Math.pow(r(),2.5)*1.65,dy=(r()-.6)*.75;
+    grps[i%N].push('M'+a.fmt(x)+' '+a.fmt(y)+'l'+a.fmt(s)+' '+a.fmt(dy)+'l'+a.fmt(-s*.48)+' '+a.fmt(.15+r()*.51)+'z');
+  }
+  a.def('<pattern id="paper" width="207" height="181" patternUnits="userSpaceOnUse">'+grps.map((g,k)=>a.tag('path',{d:g.join(''),fill:k<3?'#ece0bb':'#102522',opacity:[.34,.22,.18,.24,.22][k]})).join('')+'</pattern>');
+  const rows=[],cols=[];
+  for(let j=0;j<38;j++){let yy=j*2.16+r()*.35; rows.push('M0 '+a.fmt(yy)+'q22 .68 43 .13t49 -.13');}
+  for(let j=0;j<44;j++){let xx=j*2.09+r()*.38;cols.push('M'+a.fmt(xx)+' 0q.64 26 .12 42t-.12 41');}
+  a.def('<pattern id="cloth" width="92" height="82" patternUnits="userSpaceOnUse">'+a.tag('path',{d:rows.join(''),fill:'none',stroke:'#c6c4a4','stroke-width':.34,opacity:.13})+a.tag('path',{d:cols.join(''),fill:'none',stroke:'#172b27','stroke-width':.38,opacity:.21})+'</pattern>');
+};
+layers.impression=function(a){a.rect(0,0,1500,960,a.ref('paper'),{opacity:.45,'pointer-events':'none'})};
+
+
+/* A painted cyclorama, a black masking leg, and the little rectangle of a scene dock. */
+layers.wall=function(a){
+  const {path,stroke,rect,line,ellipse,group,gradient,ref,clip,fmt,seeded}=a,r=seeded(190365);
+  const cyc='M0 0H1226L1219 511Q1050 513 914 519T573 537Q425 548 302 548L0 566Z';
+  group({'clip-path':clip('cyclorama',cyc)},()=>{
+    rect(0,0,1230,580,gradient('cyc-wash',48,67,1185,581,[[0,'#173436'],[.30,'#294749'],[.59,'#496363'],[.85,'#778b80'],[1,'#a0a493']]));
+    // Successive wide washes leave different amounts of colour on the muslin.
+    const broad=[
+      [-80,440,85,465,160,380,341,319],[100,480,261,409,381,425,600,315],[-35,233,161,240,269,180,483,124],[609,410,770,309,1018,335,1221,177],
+      [335,479,589,379,741,387,973,326],[718,490,937,391,1119,483,1290,401],[398,175,517,205,684,133,986,71],[889,107,1050,111,1200,50,1260,9]];
+    broad.forEach((c,i)=>{geom.stroke(a,c,48+(i%3)*28,i%2?'#a0ada0':'#6c9190',51+i,{opacity:.019+(i%3)*.006});});
+    rect(0,0,1230,585,ref('cloth'),{opacity:.61});
+    for(const [x,y,dr] of [[252,0,1.6],[556,-8,-1],[861,-4,2.8],[1137,-7,1.5]]){
+      const end=559-.049*x;
+      stroke('M'+x+' '+y+' C'+(x-2)+' 137 '+(x+dr*2)+' 366 '+(x+dr)+' '+end,'#294744',1.6,{opacity:.42});
+      stroke('M'+(x+1.8)+' '+y+' C'+x+' 166 '+(x+dr*2+2)+' 362 '+(x+dr+2)+' '+end,'#b0b9a1',.75,{opacity:.28,'stroke-dasharray':'5.6 3.1 2.2 1.4'});
+    }
+    // The bottom pipe pulls little diagonal gathers into the hem.
+    for(let k=0;k<59;k++){
+      const x=-10+k*21+r()*13, y=561-.048*x, bend=(r()-.53)*30, h=6+45*Math.pow(r(),2);
+      const c=[x,y,x+bend*.18,y-h*.35,x+bend*.74,y-h*.78,x+bend,y-h];
+      geom.stroke(a,c,.8+r()*3.9,'#254642',600+k,{opacity:.11+r()*.19});
+      if(k%3===0){c[0]+=2.6;c[2]+=2;geom.stroke(a,c,1.5,'#c4c6a6',770+k,{opacity:.18})}
+    }
+    stroke('M0 560Q172 552 307 546T583 534Q899 523 1219 502','#aac1a8',2.2,{opacity:.36});
+    stroke('M0 563Q163 555 310 548T584 538Q901 526 1219 505','#273f39',3.2,{opacity:.67});
+  });
+  // A narrow masking leg on the opposite side of the stage.
+  const leg='M-3 -10H137C132 62 122 123 119 169C115 228 114 276 101 329C91 375 92 414 82 461L77 512L65 567Q36 577 -3 585Z';
+  path(leg,'#152c2b');
+  group({'clip-path':clip('left-leg',leg)},()=>{
+    const folds=[
+      ['M-15 0L18 0Q28 104 8 222T-4 550L-16 580Z','#203831'],
+      ['M27 -4L50 -2Q51 67 39 154C25 242 55 256 27 367C17 412 26 469 12 576L2 578Q10 502 14 429T20 313C36 231 21 160 31 107Z','#233b35'],
+      ['M62 -5L81 -7Q75 73 65 134T53 263C54 314 30 394 35 465L30 576L19 585C31 499 21 456 31 395Q46 326 43 269C40 198 70 119 62 -5Z','#0f2424'],
+      ['M89 -2Q97 52 79 143Q65 214 69 258T51 409Q46 463 54 567L42 568Q47 497 41 452Q42 389 55 320T62 218Q63 152 81 81Z','#294039'],
+      ['M103 -7L126 -7Q113 92 100 154T87 252C86 307 74 370 72 423T62 567L53 571Q60 505 56 462Q57 387 74 334T79 238Q83 172 96 113T103 -7Z','#233932']
+    ];
+    folds.forEach(q=>path(q[0],q[1]));
+    for(let i=0;i<29;i++){const x=r()*125,y=r()*435;stroke('M'+fmt(x)+' '+fmt(y)+'q-1.4 29 -4.5 57t-8.2 63',i%3?'#708272':'#0e2522',.3+r()*.65,{opacity:.13+r()*.16})}
+    rect(-2,-3,145,589,ref('cloth'),{opacity:.52});
+  });
+  stroke('M137 0C132 63 122 122 119 169C115 224 114 277 101 329C91 374 92 414 82 461L77 512L65 567','#788476',1.45,{opacity:.56});
+  // A working line and a cleat, with a single loose bight. Gravity determines the curves.
+  stroke('M154 -15Q153 122 150 224L149.1 351','#132b2b',2.5);
+  stroke('M154.7 -15Q154 115 150.8 223L150.1 351','#8b9381',.72,{opacity:.74});
+  stroke('M147 342Q154 341 155 346Q154 351 147 352L145 350Q153 347 153 345L147 346Z','#a59f83',1.3);
+  stroke('M149 351C146 385 148 403 145 418Q141 430 138 420C135 406 140 374 145 352','#344e49',1.8);
+  stroke('M145 418Q141 428 139 419','#99a38a',.9);
+  // Scenery flying lines disappear behind the upper masking border.
+  for(const x of [883,889,1148,1153]){
+    line(x,-2,x-.8,x<1000?88:60,'#233e3b',x%2?1.35:.7,{opacity:.67});
+    line(x+.65,0,x-.2,x<1000?88:60,'#a2ada0',.55,{opacity:.42});
+  }
+  layers.lightingBar(a);
+  path('M0 -2H1230L1225 7Q954 23 794 20Q633 19 489 27Q250 38 0 29Z','#1b302e');
+  path('M0 23Q253 34 485 24Q651 16 796 17Q1000 15 1227 4L1225 8Q959 24 797 21Q632 20 486 28Q257 38 0 30Z','#3b4a40');
+  for(const y of [9,13,16])stroke('M0 '+y+'Q262 '+(y+13)+' 490 '+y+'T924 '+(y-8)+'L1219 -1','#617064',.72,{opacity:.31});
+};
+layers.wing=function(a){
+  const {rect,path,group,stroke,line,ellipse,gradient,ref,fmt,seeded,clip}=a,r=seeded(34919);
+  // Behind the velour is an old scene-dock door. Only its lower half is open to daylight.
+  path('M1221 0H1500V527L1216 557Z',gradient('dock-shadow',1215,0,1500,520,[[0,'#1c302f'],[.6,'#152929'],[1,'#37463e']]));
+  path('M1320 182L1470 174L1469 507L1320 525Z','#172a29');
+  path('M1331 216L1463 209L1462 506L1331 520Z',gradient('door',1304,235,1481,487,[[0,'#465853'],[.61,'#78877d'],[1,'#a6ac96']]));
+  path('M1389 212L1457 208L1457 507L1390 516Z','#a7b0a1');
+  path('M1394 229L1440 226L1439 367L1395 371Z','#879b95');
+  path('M1396 232L1438 229L1438 359L1396 362Z','#9fb2ab');
+  path('M1397 328L1438 316V359L1396 362Z','#a8b8ab');
+  // Window putty, steps and the inner face of the sliding door.
+  line(1417,230,1417,361,'#70867e',2.3);line(1395,302,1439,298,'#6e857d',2);
+  path('M1390 440L1458 433V505L1391 515Z','#99a494');
+  for(let k=0;k<4;k++){const y=477+k*8.3;path('M1387 '+(y+5)+'L1461 '+(y-7)+'l0 2.5l-74 12Z',k%2?'#606e60':'#6e7d6f')}
+  const aperture='M1319 218L1463 209L1462 513L1319 527Z';
+  group({'clip-path':clip('dock-aperture',aperture)},()=>{
+    path('M1355 213L1463 208L1463 505L1355 518Z',gradient('outside-white',1356,218,1460,514,[[0,'#c7cec2',.25],[.55,'#e2dbc3',.18],[1,'#efe4bf',.59]]),{id:'dock-opening'});
+    group({id:'dock-panel'},()=>{
+      path('M1228 222L1388 215L1388 516L1228 541Z',gradient('dock-panel-colour',1240,360,1389,423,[[0,'#293e3d'],[.78,'#4b5e51'],[1,'#354844']]));
+      for(let j=0;j<6;j++){
+        const y=225+j*50;
+        line(1229,y+8,1386,y-3,'#657366',1.5);line(1229,y+10,1388,y-1,'#233c38',2.5);
+      }
+      for(let j=0;j<95;j++){
+        const x=1230+154*r(),y=224+283*r(),len=2+18*r();
+        stroke(`M${fmt(x)} ${fmt(y)}q${fmt(len*.55)} -1 ${fmt(len)} -.5`,j%4?'#9b977c':'#172e2b',.34+r()*.5,{opacity:.14+r()*.29});
+      }
+      path('M1381 215L1389 214L1389 516L1381 518Z','#263c36');
+      line(1389.7,216,1389.7,516,'#c5c8ad',1.65);
+      path('M1371 376l9 -1v28l-9 2Z','#293d37');
+      stroke('M1376 382q-3 .1 -3.4 3.2v10q.2 2.8 3.6 2.4','#a3a48a',1.15);
+      geom.bolt(a,1376,378.8,1.1,'#283c32','#adb199');
+      geom.bolt(a,1376,401.8,1.1,'#283c32','#adb199');
+    });
+  });
+  path('M1313 192L1468 184L1469 197L1314 206Z','#657267');
+  path('M1307 186L1477 176L1478 182L1307 192Z','#192e2b');
+  rect(1463,178,6,331,'#2a3d37');path('M1310 528L1467 508L1478 512L1318 532Z','#a7ab94');
+  // A tiny, unlit practical over the loading door.
+  path('M1375 175L1375 163L1383 161L1382 176Z','#223932');path('M1364 179Q1376 168 1389 174L1393 178L1362 183Z','#819184');
+  path('M1365 182L1391 178Q1379 186 1365 182Z','#bcc2a7',{id:'dock-practical'});
+  // The hanging leg spills in front of the service wall.
+  const d='M1187 -8H1374Q1362 55 1342 89Q1318 129 1311 189C1305 248 1292 291 1287 346Q1277 412 1253 465L1230 548L1168 561Q1189 470 1187 399Q1197 321 1207 247Q1213 182 1199 134Q1188 80 1187 -8Z';
+  path(d,'#1b2d29');
+  group({'clip-path':clip('right-leg',d)},()=>{
+    const ds=[
+      ['M1206 -6H1236Q1247 94 1230 166Q1217 226 1220 281Q1224 353 1206 426Q1191 487 1196 558L1179 562Q1190 480 1193 424T1203 300Q1212 227 1215 171T1206 -6Z','#304139'],
+      ['M1250 -8H1274C1284 65 1268 126 1257 170Q1241 248 1250 283Q1248 348 1229 422Q1218 478 1214 556L1201 560Q1204 484 1216 416Q1237 326 1233 281Q1226 224 1245 145Q1262 78 1250 -8Z','#102623'],
+      ['M1292 -8H1328Q1317 61 1296 109Q1277 167 1273 216Q1273 286 1256 344Q1236 409 1230 474L1220 549L1209 555Q1220 483 1227 420Q1239 338 1251 286C1262 233 1248 217 1264 161Q1288 85 1292 -8Z','#35453b'],
+      ['M1345 -5L1360 -7Q1353 51 1327 100Q1300 154 1297 215Q1287 292 1270 355L1250 464L1230 546L1218 553Q1242 452 1246 397Q1251 339 1270 275Q1282 220 1280 198Q1283 148 1306 99Q1336 33 1345 -5Z','#253a31']
+    ]; ds.forEach(p=>path(p[0],p[1]));
+    for(let j=0;j<35;j++){let x=1208+r()*143,y=r()*421;stroke('M'+fmt(x)+' '+fmt(y)+'q-.8 24 -7 46t-10 74',j%2?'#6d7963':'#0c211d',.4+r()*.7,{opacity:.21+r()*.13})}
+    rect(1162,-2,222,568,ref('cloth'),{opacity:.43});
+  });
+  stroke('M1374 -2Q1362 55 1342 89Q1318 129 1311 189C1305 248 1292 291 1287 346Q1277 412 1253 465L1230 548','#777d68',1.1,{opacity:.75});
+  // The pin rail, stage right, almost lost in the wing.
+  path('M1476 0L1500 0V522L1475 525Z','#172c29');line(1477,0,1477,524,'#617164',1.7);
+  for(let k=0;k<4;k++){
+    const x=1483+k*5.2;line(x,0,x-.1,344+k*1.8,'#77806b',1.05,{opacity:.72});
+    stroke('M'+fmt(x)+' 344q-2 20 -1 48t0 48q1.7 7 3 -.5q2 -29 -.7 -63',k%2?'#838773':'#5c6b5c',.95);
+  }
+  path('M1470 339L1500 335V341L1470 345Z','#68715f');
+};
+
+layers.dockSpill=function(a){
+ const {path,gradient,group}=a;
+ const spill=gradient('dock-spill',1400,501,535,984,[[0,'#eef1cc',.76],[.54,'#e6dfb8',.45],[1,'#e5cca0',.13]]);
+ const soft=gradient('dock-spill-soft',1422,507,260,976,[[0,'#d5e2ca',.49],[1,'#bdceac',.03]]);
+ group({id:'dock-light'},()=>{
+  path('M1336 515L1459 501L962 960H-90Z',soft,{id:'floor-penumbra'});
+  path('M1360 515L1451 502L840 960H88Z',spill,{id:'floor-aperture'});
+  path('M1408 509L1412 508L580 960L565 960Z','#71836f',{id:'floor-mullion',opacity:.28});
+  path('M1444 506L1451 505L840 960L807 960Z','#f4e9c6',{id:'floor-lip',opacity:.28});
+ });
+};
+
+/* The deck has two vanishing points. Joints, nail pairs and dragged paint follow each plank. */
+layers.deck=function(a){
+ const {fmt,rect,line,path,stroke,ellipse,group,gradient,clip,ref,seeded}=a,r=seeded(265821);
+ const horizon=353, van=2260,cross=-1640;
+ const xAt=(u,y)=>van+(u-van)*(y-horizon)/(960-horizon);
+ const uv=(u,y)=>[xAt(u,y),y];
+ const contour=(coords)=>geom.poly(coords.map(p=>uv(p[0],p[1])),true);
+ rect(0,470,1500,500,gradient('deck-colour',490,495,777,1010,[[0,'#727b6d'],[.29,'#8e9581'],[.62,'#a7a68a'],[1,'#b8ac8b']]));
+ layers.dockSpill(a);
+ // The masking leg casts a broader and cooler shade downstage.
+ path('M1447 525L1505 500L1505 959L1151 961Q1310 752 1447 525Z','#384e46',{opacity:.20});
+ const boundaries=[-5400];while(boundaries[boundaries.length-1]<1780)boundaries.push(boundaries[boundaries.length-1]+63+r()*35);
+ for(let i=0;i<boundaries.length-1;i++){
+   const L=boundaries[i],R=boundaries[i+1],w=R-L,C=(L+R)/2;
+   const d=contour([[L,483],[R,483],[R,970],[L,970]]);
+   const t=r();
+   path(d,t<.35?'#d3bb92':t<.72?'#5b6757':'#8e7259',{opacity:.018+r()*.083});
+   // Weathered grain is carried along a board, sometimes skipping as a flat brush would.
+   let pieces=Math.floor(18+r()*17);
+   for(let j=0;j<pieces;j++){
+     const u=L+w*(.04+r()*.92), y=496+r()*468, len=4+Math.pow(r(),1.7)*92, end=Math.min(969,y+len);
+     const p0=uv(u,y),p1=uv(u+(r()-.5)*1.7,y+(end-y)*.29),p2=uv(u+(r()-.5)*2.7,y+(end-y)*.73),p3=uv(u+(r()-.5)*3.2,end);
+     if(Math.max(p0[0],p3[0])<-3||Math.min(p0[0],p3[0])>1503)continue;
+     const tone=r();geom.stroke(a,[...p0,...p1,...p2,...p3],(.19+r()*1.22)*(end-horizon)/540,tone<.55?'#e2d1ac':tone<.89?'#58675a':'#827057',i*282+j+3,{opacity:.16+r()*.32});
+   }
+   const seamLine=(u,color,width,opacity)=>{const q=uv(u,480),p=uv(u,972);line(...q,...p,color,width,{opacity})};
+   seamLine(L,'#46554b',1.05,.68);seamLine(L+1.8,'#dbc8a3',.8,.68);
+   for(const yy of [501+r()*95,650+r()*247,942+r()*63]){
+     const xmid=xAt(C,yy);
+     // Intersect the crosswise vanishing ray with both long edges.
+     function jointAt(u){const slope=(yy-horizon)/(xmid-cross);const t=(van-cross)*slope/(1-(u-van)*slope/(960-horizon));return uv(u,horizon+t)}
+     const p=jointAt(L),q=jointAt(R);if(p[0]<-15||q[0]>1520)continue;
+     line(...p,...q,'#48564b',Math.max(.42,(yy-340)*.0023),{opacity:.57});
+     line(p[0],p[1]+1.0,q[0],q[1]+1.0,'#dcc49a',.6,{opacity:.45});
+     for(const u of [L+w*.17,R-w*.16]){
+       const m=jointAt(u),sx=(yy-350)/650;
+       ellipse(m[0]-.5,m[1]+2.8*sx,1.24*sx,.63*sx,'#414c42',{opacity:.83});
+       line(m[0]-sx,m[1]+3.5*sx,m[0]+.55*sx,m[1]+3.25*sx,'#dfc499',.43,{opacity:.75});
+     }
+   }
+   // A restrained set of timber eyes in the wider, nearer planks.
+   if(i%4===0){
+     const u=C+(r()-.5)*w*.3,yc=605+r()*354, k=xAt(u,yc);
+     if(k>-30&&k<1520){
+       for(let j=0;j<3;j++){
+         const gy=3+j*3.1,gx=.9+j*1.35, pts=[];
+         for(let m=0;m<=37;m++){const an=m/37*Math.PI*2, sy=Math.sin(an);pts.push(uv(u+gx*Math.cos(an)*(1+.39*sy),yc+sy*gy))}
+         stroke(geom.poly(pts),'#655e48',.45+j*.07,{opacity:.4-j*.06});
+       }
+     }
+   }
+ }
+ // Curving wheel rubs, old ghosts of chalk arcs and a splice in the stage paint.
+ const drags=[
+   ['M-28 920C137 877 254 870 378 864S603 846 691 842','#5b6556',2.8,.30],
+   ['M32 919C194 873 310 874 493 854','#ddd0aa',1.25,.66],
+   ['M957 778C1033 775 1232 731 1330 691Q1381 672 1415 648','#495b50',1.85,.34],
+   ['M1119 819C1181 807 1267 779 1302 752','#e1ceab',1.4,.49],
+   ['M45 859C118 846 178 843 234 849','#475b4f',1.4,.38],
+   ['M664 926C773 877 862 855 1019 825','#d8c39e',1.2,.59],
+   ['M889 643Q1002 648 1100 612','#414e44',1.25,.34]
+ ];
+ drags.forEach(q=>stroke(q[0],q[1],q[2],{opacity:q[3],'stroke-dasharray':'53 1.8 22 3.6 17 .5 91 6'}));
+ for(let j=0;j<54;j++){
+   const cx=r()*1500,cy=617+r()*340, l=3+Math.pow(r(),2)*24;if(cx>1020&&cy>880&&r()<.8)continue;
+   const c=[cx,cy,cx+l*.18,cy-.5,cx+l*.57,cy-2,cx+l,cy-2.8];geom.stroke(a,c,.24+r()*.63,j%3?'#e0cfad':'#635f4e',j+88,{opacity:.37+r()*.27});
+ }
+ rect(0,480,1500,217,gradient('distance-on-deck',0,490,0,693,[[0,'#788476',.61],[.52,'#849080',.36],[1,'#9ea58e',0]]));
+ // Cast print of the scenery flat in storage.
+ path('M748 672Q936 635 1263 594L1330 603L1118 648L779 701Z','#304941',{opacity:.28});
+};
+layers.mainShadow=function(a,fire){
+ const {path,ellipse,gradient,stroke,group}=a;
+ // Project every point of the wooden silhouette along the side light onto the stage boards.
+ const shadow=gradient('fire-shadow',0,550,560,-95,[[0,'#263f3c',.67],[.45,'#2c4847',.63],[1,'#395450',.53]]);
+ group({id:'truck-shadow'},()=>{
+ group({id:'cast-shadows'},()=>{
+  path(fire,shadow,{'fill-rule':'evenodd',id:'hard-shadow'});
+  path(fire,'#445953',{'fill-rule':'evenodd',opacity:.10,id:'soft-shadow'});
+ });
+ // The low platform falls close to its own shadow. Each wheel has a separate contact.
+ path('M130 812L940 706L974 712L161 824Z','#35483f',{opacity:.51});
+ for(const u of [35,249,568,756]){
+   const x=174+u,y=246-.125*u+557;
+   ellipse(x-3,y-.3,16.5,3.15,'#3e4c40',{opacity:.72});
+   ellipse(x-.3,y-.55,9.7,1.8,'#283a32',{opacity:.76});
+ }
+ });
+ group({id:'worker-shadow'},()=>layers.workerShadow(a));
+};
+layers.foreground=function(a){
+ const {path,stroke,line,ellipse,group,rect,fmt,seeded}=a;
+ // A faded spike is where this truck stood for the performance.
+ path('M1119.5 798.9L1144.7 795.3L1145.7 796.6L1124.5 800.4L1141.8 802.6L1137.5 803.9L1112.1 800.9Z','#b77965',{opacity:.86});
+ stroke('M1119 799.6L1142 796.1','#db9f81',.58,{opacity:.82});
+ path('M1131.2 799.1l2.3 -.02 2.1 1.15 -2.6 .08z','#a7a189');
+ // One loop of rated black cable rests at the side wall, quietly out of the working area.
+ const cables=[
+  ['M1518 618C1448 620 1428 635 1381 646C1344 655 1284 653 1267 668C1245 685 1326 690 1377 674C1410 663 1399 653 1375 655C1332 657 1311 676 1338 683C1374 693 1438 680 1470 665C1491 655 1518 652 1538 650',2.7],
+  ['M1518 620C1468 628 1423 655 1385 657C1336 659 1319 648 1275 658C1239 667 1232 684 1282 695C1326 703 1396 689 1443 671C1476 659 1508 660 1535 660',2.3]
+ ];
+ group({transform:'translate(480 190) scale(.69)'},()=>cables.forEach(q=>{stroke(q[0],'#5d6958',q[1]+2.7,{opacity:.48,transform:'translate(-1 2.5)'});stroke(q[0],'#293c35',q[1]);stroke(q[0],'#8b8e75',.67,{transform:'translate(0 -.55)','stroke-dasharray':'56 13 147 43',opacity:.83})}));
+};
+
+
+/* Battens, old plywood, the iron trucks and a hand rail on the return edge. */
+function batten(a,x0,y0,x1,y1,w,seed,lit=true){
+ const {path,rect,group,line,fmt,seeded}=a, r=seeded(seed), h=Math.hypot(x1-x0,y1-y0),deg=Math.atan2(y1-y0,x1-x0)*180/Math.PI-90;
+ const target='translate('+fmt(x0)+' '+fmt(y0)+') rotate('+fmt(deg)+')';
+ group({transform:target},()=>{
+   rect(-w/2+3,3,w,h,'#544c39',{opacity:.59});rect(-w/2,0,w,h,lit?'#b0966e':'#9f845e');
+   const bevel=1.1+w*.07;
+   rect(-w/2,0,bevel,h,lit?'#d0b58b':'#baa17a');rect(w/2-1.32,0,1.32,h,'#6c5a41');
+   for(let i=0;i<Math.round(w*1.2);i++){const x=(r()-.5)*(w-2),y=h*r()*.84,l=Math.min(h-y,10+r()*h*.5);
+     a.stroke('M'+fmt(x)+' '+fmt(y)+'q'+fmt((r()-.5)*.75)+' '+fmt(l*.44)+' '+fmt((r()-.5)*1.15)+' '+fmt(l),i%4?'#6f6048':'#ddc599',.22+r()*.55,{opacity:.22+r()*.34});
+   }
+   geom.bolt(a,-w*.13,6,1.23,'#635d49','#d8c5a0');geom.bolt(a,w*.08,h-6.5,1.27,'#625d49','#d8c5a0');
+ });
+}
+layers.back=function(a,shape){
+ const {path,stroke,rect,line,group,gradient,ref,seeded,fmt,ellipse}=a,r=seeded(68236);
+ const edges=[-8,113,248,374,494,615,705];
+ for(let i=0;i<edges.length-1;i++){
+   const l=edges[i],w=edges[i+1]-l;
+   rect(l, -35,w,565,['#b29b76','#a38b67','#aa926c','#9c8562','#9e8662','#978162'][i],{opacity:.88});
+   geom.wood(a,l+2,-23,w-4,541,4837+i*53,'#e5c796','#5d583f');
+   geom.wood(a,l+1,63,w-1,445,1443+i*32,'#d3b787','#756343');
+   line(l,-22,l,515,'#4d4f3c',1.5,{opacity:.73});line(l+1.6,-22,l+1.6,515,'#cfb991',.85,{opacity:.83});
+   for(let j=0;j<10;j++){let y=17+r()*484;stroke('M'+fmt(l+1+r()*4)+' '+fmt(y)+'l-.4 '+fmt(3+r()*8),'#66583e',.48,{opacity:.65})}
+ }
+ // Fan-shaped knife marks exposed by the saw, and one wide stain near the awkward tall point.
+ path('M399 -8Q424 26 422 73Q410 116 432 143L424 148Q401 112 413 69Q426 29 399 -8Z','#816943',{opacity:.5});
+ path('M432 149L460 110 471 128 452 188 446 215 435 218Z','#c5ab7c',{opacity:.29});
+ stroke(shape,'#d0ab7e',2.9,{opacity:.74});
+ rect(-8,-36,710,555,gradient('patina',58,125,662,394,[[0,'#726043',.09],[.57,'#4e503d',.18],[1,'#384436',.27]]));
+ // The frame is made up of separate members with overlapped joints and nail heads.
+ for(const [x,end] of [[26,280],[123,151],[249,63],[367,35],[494,94],[619,235],[674,361]]){
+   batten(a,x+1,507,x,end,10.7,523+x,x%2===1);
+ }
+ for(const [x0,y0,x1,y1] of [[21,490,123,343],[126,343,249,487],[248,481,366,146],[369,149,491,478],[493,477,619,285],[621,288,675,475]]){
+   batten(a,x0,y0,x1,y1,13.1,x0+882);
+ }
+ batten(a,0,341,689,341,9.5,307,false);
+ batten(a,-4,492,692,492,10.4,1067,true);
+ // Triangular plywood gussets, bolts and the joiner's pencil.
+ [[367,150],[248,479],[492,478],[620,285]].forEach(([x,y],i)=>{
+   const sign=i%2?-1:1;path('M'+(x-13)+' '+y+'l13 '+(sign*11)+' l14 '+(-sign*11)+' l-3 '+(-sign*5)+' l-23 0Z','#837555',{opacity:.91});
+   geom.bolt(a,x-5,y,1.2,'#4d5542','#ccb794');geom.bolt(a,x+6,y-.6,1.3,'#4d5542','#ccb794');
+ });
+ group({transform:'translate(538 321) rotate(-7)',opacity:.67},()=>{
+   stroke('M0 0q4 -4.5 9 -2q4 4 -5 10q7 -3 9 1q1 7 -9 10q-2 .4 -3 -.2','#615f47',1.75);
+   stroke('M18 17l15 -.6m-11 -1l1 -28m-4 6l4 -6l3 6','#655d47',1.3);
+ });
+ // A scrap of gummed canvas over an old split, with exposed warp at one corner.
+ path('M443 303l23 -3 3 15 -24 3Z','#c4b18a',{opacity:.94});
+ for(let j=0;j<9;j++)line(445+j*2.2,303-j*.26,446.8+j*2.2,316-j*.26,'#7f7b60',.44,{opacity:.64});
+};
+layers.rearWheels=function(a){
+ const {path,rect,line,group,fmt}=a;
+ rect(-6,505,707,3.2,'#c6ae80');rect(-3,511,704,2.1,'#a18d66');
+ for(let x of [26,138,260,389,507,628,681])geom.bolt(a,x,511,1.3,'#484b39','#c4af87');
+ for(let x of [43,325,634]){
+   group({transform:'translate('+x+' 523)'},()=>{
+     rect(-7,0,16,4,'#3d4537');
+     geom.lathe(a,1,15.6,7.2);path('M-4 2l7 -.5 1 10 -3.2 4.2 -3.5 -.4 -2.8 -6.3Z','#62644e');
+     geom.bolt(a,1.4,14.6,1.55,'#394336','#b0a584');
+   });
+ }
+};
+layers.frontRig=function(a){
+ const {path,group,rect,line,ellipse}=a;
+ path('M-5 511L14 501L792 500L811 508L795 522L-5 525Z','#4c4b3b');
+ path('M3 515L21 502L792 502L807 508L792 513Z','#9f8a66');
+ path('M18 529L30 520L784 520L782 535L22 539Z','#3d4639');
+ for(const [i,x] of [35,249,568,756].entries()){
+   group({transform:'translate('+x+' 529)'},()=>{
+     path('M-12 -2L10 -2L15 1L6 5L-12 4Z','#575b49');
+     const hub=i===3?-1.5:1,radius=i===3?9.9:10.4;
+     geom.lathe(a,hub,16.3,radius);
+     group({class:'tread','data-hub':hub,'data-radius':radius},()=>{
+       for (const turn of [0,120,240]) {
+         const angle=turn*Math.PI/180;
+         ellipse(hub+Math.cos(angle)*radius*.85,16.3+Math.sin(angle)*radius*.85,.56,.49,'#9c9474',{opacity:.64});
+       }
+     });
+     // Fork hugs the wheel on one side and flares into a bolted swivel plate.
+     path('M-7 1L7 0L8.4 3.1L5.6 7.8L4.5 16.4Q3.6 20.2 .3 20.2Q-2.8 20.1 -3.6 17.6L-4.8 9.5L-7 5.4Z','#727463');
+     path('M-5.8 2L5.3 2L4.6 4.1L-4.7 5.5Z','#bab59b');
+     path('M-4 6.2L-1.2 6.4L-.4 15.6L-2 16.2Z','#a4a18a');geom.bolt(a,.9,16.6,2.3,'#494e42','#c7bda2');
+     ellipse(-8.5,1.4,1.75,.8,'#bca782');ellipse(8,1,1.45,.67,'#bca782');
+   });
+ }
+};
+layers.frontHardware=function(a){
+ const {path,stroke,rect,line,ellipse,seeded,fmt,group}=a,r=seeded(6827425);
+ rect(-5,510.4,799,1.4,'#b77f5d');rect(-5,513.2,799,1.25,'#6a4639');
+ path('M-8 520.8L795 520.4L800 522.7L-7.6 525.2Z','#aa8c64');
+ line(-6,526,794,524.9,'#c0ab80',.76,{opacity:.74});
+ for(let i=0;i<102;i++){
+    const x=r()*794,y=514+r()*14,w=2+Math.pow(r(),1.45)*25;
+    stroke('M'+fmt(x)+' '+fmt(y)+'q'+fmt(w*.51)+' -.65 '+fmt(w)+' -.3',i%3?'#ceb08a':'#5b493b',.26+r()*.65,{opacity:.4+r()*.37});
+ }
+ for(const [i,u] of [-2,168,381,589,782].entries()){
+   const w=i===0?10:8;path('M'+u+' 509.6h'+w+'v18.6l-2 1.9h-'+(w-2)+'Z','#5e6252');
+   line(u+.7,511,u+.7,527,'#b6ac8f',.72);line(u+w-.5,511,u+w-.5,527,'#343f34',1.1);
+   geom.bolt(a,u+w*.5,513.2,1.38,'#3b4539','#c7b492');geom.bolt(a,u+w*.5,525.5,1.45,'#3b4539','#c7b492');
+ }
+ for(let x=34;x<780;x+=52)geom.bolt(a,x,517.6,1.03,'#4d4e3d','#bca57e');
+ path('M793.6 511l5.8 -3.6 1.4 18 -6.7 4.5Z','#737663');
+};
+layers.handle=function(a){
+ const {path,stroke,line,ellipse}=a;
+ // The removable push bar sits on the return side of the truck.
+ path('M948 615L960.4 608.5L963 612L948.3 621Z','#534b38');
+ path('M960 604L966 601L986 666L978 670Z','#746747');
+ line(964.5,609.5,982,663.5,'#b29b72',1.5);
+ path('M956.2 556Q959.3 552 965.6 552.2L968.3 554.6L970.3 634.6L964.2 638Z','#514b3a');
+ path('M960.3 557.6Q961 554.2 964.4 554.3L966.1 555.5L967.9 635L964.7 637Z','#b19465');
+ stroke('M964 555Q963 565 964.1 577L965.4 632','#cfb382',1.05);
+ path('M957 601l12 -3.2 .9 4.7 -12 3.1Z','#4b5847');geom.bolt(a,965,601.8,1.1,'#394439','#b4a788');
+ path('M971.2 661l10 -2 8 6.5 -12.4 4Z','#5f634e');geom.bolt(a,981.5,663.4,1.07);
+};
+
+
+/* Broad scene-painter's sweeps first, the split hairs of the brush last. Marks are laid against the cut contour. */
+function outlineSamples(d){
+ const tokens=d.match(/[A-Za-z]|[-+]?(?:\d*\.)?\d+(?:e[-+]?\d+)?/g),points=[];
+ let i=0,op='M',x=0,y=0,sx=0,sy=0,dist=0;
+ const push=(xx,yy)=>{if(points.length)dist+=Math.hypot(xx-points.at(-1).x,yy-points.at(-1).y);points.push({x:xx,y:yy,s:dist})};
+ while(i<tokens.length){
+   if(/[A-Za-z]/.test(tokens[i]))op=tokens[i++];
+   if(op==='Z'){push(sx,sy);x=sx;y=sy;continue}
+   if(op==='M'){x=+tokens[i++];y=+tokens[i++];sx=x;sy=y;push(x,y);op='L';continue}
+   if(op==='L'){const xx=+tokens[i++],yy=+tokens[i++],n=Math.max(1,Math.ceil(Math.hypot(xx-x,yy-y)/2));for(let j=1;j<=n;j++)push(x+(xx-x)*j/n,y+(yy-y)*j/n);x=xx;y=yy;continue}
+   if(op==='C'){let c=[x,y,...tokens.slice(i,i+6).map(Number)];i+=6;
+     const n=Math.max(4,Math.ceil((Math.hypot(c[2]-x,c[3]-y)+Math.hypot(c[4]-c[2],c[5]-c[3])+Math.hypot(c[6]-c[4],c[7]-c[5]))/1.4));
+     for(let j=1;j<=n;j++){const p=geom.point(c,j/n);push(p[0],p[1])}x=c[6];y=c[7];continue;
+   }
+   break;
+ }
+ return points;
+}
+function sweptField(a,left,right,count,colours,seed,density=1){
+ const r=a.seeded(seed);
+ for(let j=0;j<count;j++){
+   const t=(j+.15+r()*.77)/count,c=left.map((n,i)=>n+(right[i]-n)*t);
+   const start=r()<.23?r()*.12:r()*.72,len=(.11+Math.pow(r(),.92)*.77)*density,end=Math.min(1,start+len);
+   const medium=r();const w=medium<.19?2.1+r()*3.6:medium<.56?.65+r()*1.58:.27+r()*.61;
+   geom.stroke(a,c,w,colours[Math.floor(r()*colours.length)],seed+j,{start,end,lateral:(r()-.5)*1.8,opacity:.27+r()*.39});
+   if(w>2.6)geom.bristles(a,c,w*1.6,3,seed+j*41+53,colours);
+ }
+}
+layers.paint=function(a,fire,middle,core,pale){
+ const {path,stroke,line,rect,ellipse,group,clip,def,tag,gradient,seeded,fmt,ref}=a,r=seeded(522218);
+ function tier(id,out,inside){
+   def('<clipPath id="'+id+'">'+tag('path',{d:out+' '+inside,'clip-rule':'evenodd'})+'</clipPath>');return ref(id)
+ }
+ const redTier=tier('red-pass',fire,middle),orangeTier=tier('orange-pass',middle,core),apricotTier=tier('apricot-pass',core,pale);
+ group({'clip-path':redTier},()=>{
+   const scumbles=[
+    ['M35 355C69 388 62 425 55 450Q70 418 76 404Q71 373 35 355Z','#88382f'],
+    ['M105 224C126 252 126 275 116 308C106 338 112 354 118 369C115 327 149 302 137 260Q129 240 105 224Z','#d46642'],
+    ['M205 70C210 121 184 137 196 170C205 194 222 206 217 233C230 202 216 179 213 160C201 125 214 103 205 70Z','#8f342d'],
+    ['M335 -25C339 10 300 37 303 72C304 95 320 109 315 133C332 108 317 84 317 70C311 43 344 18 335 -25Z','#dd6a47'],
+    ['M348 15C335 53 337 68 347 91C356 113 342 136 331 151C354 132 370 110 360 84C351 63 345 40 348 15Z','#862e2c'],
+    ['M486 -92C484 -51 447 -13 452 27C456 51 470 67 461 103C477 76 474 56 469 34C460 0 488 -37 491 -69Z','#91362c'],
+    ['M435 10C438 -27 461 -57 484 -75Q458 -39 453 -15Q446 10 451 31Q438 60 425 68Q437 36 435 10Z','#ce5f40'],
+    ['M493 51C500 96 471 133 453 154C474 142 500 115 504 96L503 61Z','#8a352b'],
+    ['M543 43Q550 74 536 110Q530 126 519 147C532 133 550 116 550 91Q552 63 543 43Z','#d56b45'],
+    ['M622 55C644 99 632 127 620 150Q607 174 607 197Q615 176 631 158Q656 119 641 84Z','#853529'],
+    ['M688 159Q693 190 671 218Q651 243 651 260Q663 244 677 232Q703 199 701 174Z','#cc6040'],
+    ['M753 201Q760 230 741 262Q722 291 723 316Q729 295 744 280Q765 246 762 222Z','#893b2d'],
+    ['M773 311Q776 349 759 379Q755 403 762 417Q762 396 777 379Q790 341 773 311Z','#74332a']
+   ];
+   scumbles.forEach(q=>path(q[0],q[1],{opacity:.84}));
+   const dark=['#742f29','#8a332c','#d67550','#f19a68','#a84b32'];
+   const bands=[
+    [[489,-100,491,-46,438,-7,442,64],[481,-78,448,-49,420,15,414,78],29],
+    [[491,-83,498,-34,466,-13,477,32],[468,-17,465,23,489,44,473,100],23],
+    [[341,-24,337,21,281,42,303,100],[347,-8,351,25,315,62,331,102],24],
+    [[208,72,204,119,168,139,190,204],[213,101,214,148,240,164,228,205],23],
+    [[109,222,130,266,80,295,82,341],[124,234,159,283,119,312,104,365],13],
+    [[622,57,641,107,597,134,593,201],[635,72,663,130,615,154,611,222],23],
+    [[543,40,557,94,513,126,506,163],[547,75,544,125,515,149,520,186],15],
+    [[691,134,715,188,665,213,653,262],[705,157,718,203,675,234,668,284],15],
+    [[754,198,771,243,728,260,717,309],[758,218,769,261,731,285,723,327],14],
+    [[31,353,64,389,51,414,47,443],[49,373,81,391,67,434,53,454],10]
+   ];bands.forEach((q,i)=>sweptField(a,q[0],q[1],q[2],dark,27089+i*399));
+ });
+ group({'clip-path':orangeTier},()=>{
+   const curves=[
+    [[45,502,100,459,131,443,115,402],[83,505,147,465,159,421,151,392],18],
+    [[116,474,173,425,198,391,188,337],[145,472,219,422,237,363,222,313],20],
+    [[172,438,245,365,228,345,243,284],[197,450,269,365,266,310,274,272],21],
+    [[237,406,305,339,296,258,311,216],[247,409,341,328,322,249,342,199],28],
+    [[255,331,317,266,331,242,327,180],[274,329,348,263,356,216,346,175],18],
+    [[315,350,391,299,414,240,420,181],[336,345,421,289,429,230,441,194],21],
+    [[338,293,410,232,441,171,421,114],[362,295,442,225,460,165,437,140],23],
+    [[416,298,484,257,502,217,513,184],[438,289,490,279,530,227,526,201],17],
+    [[464,347,535,296,553,246,554,214],[496,341,556,303,576,246,573,223],20],
+    [[538,372,587,324,614,301,616,265],[560,372,620,329,630,290,629,269],16],
+    [[591,413,644,387,667,345,668,331],[606,416,670,391,679,350,680,343],13],
+    [[666,461,710,429,739,410,742,385],[694,459,726,453,756,423,754,402],10]
+   ];
+   const colors=['#ef8651','#ec7442','#b9432a','#b64d30','#f19960','#c1502e'];
+   curves.forEach((q,i)=>sweptField(a,q[0],q[1],q[2],colors,1378+i*198));
+   const throws=[
+    [[142,451,164,433,205,402,213,361],7,'#a9482d'],
+    [[202,392,232,359,257,333,249,304],5.7,'#ee834c'],
+    [[260,331,307,286,316,255,312,223],9,'#f08350'],
+    [[326,311,379,259,384,220,397,175],8.5,'#b3412a'],
+    [[365,263,402,228,426,184,424,154],5,'#f08a50'],
+    [[466,304,513,280,539,237,541,206],8,'#e9824b'],
+    [[558,334,593,306,612,276,615,252],5.8,'#ba4e2e']
+   ];throws.forEach((q,i)=>{geom.stroke(a,q[0],q[1],q[2],384+i,{opacity:.73});geom.bristles(a,q[0],q[1]*2,9,782+i*163,['#e58151','#aa442d','#f09861'])});
+ });
+ group({'clip-path':apricotTier},()=>{
+   const pairs=[
+    [[42,509,124,483,168,464,181,430],[79,514,149,500,197,465,203,438],17],
+    [[139,490,196,455,249,408,258,381],[157,493,215,466,258,424,261,403],16],
+    [[194,466,271,412,296,381,296,345],[216,465,292,419,311,390,317,355],20],
+    [[265,463,336,429,365,372,382,348],[286,466,345,445,396,379,396,362],17],
+    [[326,425,390,391,415,352,421,312],[348,422,411,401,437,354,442,329],20],
+    [[407,437,469,411,503,372,510,346],[438,444,492,426,521,381,531,362],16],
+    [[508,462,563,441,595,414,604,390],[532,469,581,452,611,425,623,409],15],
+    [[579,484,633,464,666,443,670,422],[593,492,650,482,685,457,694,442],13]
+   ];pairs.forEach((q,i)=>sweptField(a,q[0],q[1],q[2],['#ffbb77','#bc5d37','#ec8751','#f8ab65','#cc6940'],948+i*191));
+ });
+ group({'clip-path':clip('pale-pass',pale)},()=>{
+   const reds=[
+    ['M153 505C198 498 233 482 268 451C243 480 222 494 191 505Z','#d77b49'],
+    ['M234 509C270 498 307 482 327 461C314 482 281 502 259 509Z','#dd8750'],
+    ['M352 489C379 477 406 457 423 440C413 461 384 484 352 489Z','#d87a46'],
+    ['M466 480C490 476 522 465 540 453C525 468 503 478 485 482Z','#d98750'],
+    ['M587 494Q626 485 646 478Q629 492 605 495Z','#d58952']
+   ];reds.forEach(p=>path(p[0],p[1],{opacity:.79}));
+   const strokes=[
+    [90,522,167,503,222,478,260,442],[140,528,227,508,292,478,327,450],
+    [222,525,286,507,351,478,383,442],[256,537,341,504,406,471,432,441],
+    [330,533,397,510,451,479,474,448],[414,525,483,505,551,480,574,457],
+    [530,522,590,511,640,495,675,480]
+   ];
+   strokes.forEach((c,i)=>{geom.stroke(a,c,5+(i%3)*2,'#ffcf8e',962+i,{opacity:.63});geom.bristles(a,c,24,21,4884+242*i,['#e29e60','#ffdd9a','#dc8e57','#ffe0a0'])});
+ });
+ // Size and gesso are exposed where the sheets meet. Impact chips gather at joints, not in open paint.
+ const butt=[{x:161.5,seed:19},{x:376.2,seed:39},{x:601.1,seed:65},{x:731.7,seed:83}];
+ for(const [i,joint] of butt.entries()){
+   const x=joint.x,jr=seeded(joint.seed+73673),bow=(i%2?1:-1)*.62;
+   const d='M'+x+' -114Q'+fmt(x+bow)+' 69 '+fmt(x-.36)+' 211T'+fmt(x+.37)+' 411L'+fmt(x+.15)+' 512';
+   stroke(d,'#752f27',1.2+(i%2)*.2,{opacity:.72});stroke(d,'#e7a16c',.65,{transform:'translate(1.4 0)',opacity:.74,'stroke-dasharray':'23 3 93 6 4 2'});
+   for(let j=0;j<27;j++){
+     const yy=-3+jr()*512,l=1.1+Math.pow(jr(),2)*8.8,side=jr()<.49?-1:1,ww=.29+jr()*1.5;
+     path(geom.poly([[x,yy],[x+side*ww,yy+l*.22],[x+side*ww*.45,yy+l*.71],[x+.3,yy+l]],true),j%4?'#d09768':'#70452f',{opacity:.48+jr()*.32});
+   }
+   for(let j=0;j<5;j++){
+     const y=91+j*87+3*jr();
+     geom.bolt(a,x+(j%2?4:-3.1),y,.96+jr()*.42,'#904e38','#e2a572');
+     if(j===4||i===2&&j===1){stroke('M'+fmt(x-3)+' '+fmt(y+2)+'q1.2 1.2 .6 3.1','#b77350',.58,{opacity:.7})}
+   }
+ }
+ // A few small areas of crazing follow the painted joins and the grain beneath the size.
+ const splits=[
+   [376,245,[-4,-7,-7,-8,-8,-14,-12,-19,-11,-26]], [377,247,[3,5,3.5,12,8,16,8,22]],
+   [162,461,[-4,3,-9,3,-11,5,-16,6]], [602,363,[4,-4,6,-5,8,-11,11,-14]],
+   [729,470,[-3,-5,-3,-11,-7,-17]],[315,88,[-1,9,-3,16,-1,23,-2,29]],
+   [458,36,[2,5,1,12,3,18,1,24]],[198,189,[.2,7,-2,12,-1,18]]
+ ];
+ splits.forEach(([x,y,s],i)=>{
+   let pts=[[x,y]];for(let j=0;j<s.length;j+=2)pts.push([x+s[j],y+s[j+1]]);
+   stroke(geom.poly(pts),i%2?'#9a5137':'#7c4031',.57,{opacity:.85});
+   stroke(geom.poly(pts),'#e1a067',.33,{transform:'translate(.6 .3)',opacity:.67});
+ });
+ const rim=outlineSamples(fire).filter(p=>p.y<506);
+ for(let k=0;k<170;k++){
+   const i=4+Math.floor(r()*(rim.length-14)),p=rim[i],q=rim[i+1],dx=q.x-p.x,dy=q.y-p.y,m=Math.hypot(dx,dy)||1;
+   const nx=-dy/m,ny=dx/m,tx=dx/m,ty=dy/m,l=.8+Math.pow(r(),2)*7,w=.25+Math.pow(r(),2.1)*2.2;
+   path(geom.poly([[p.x-tx*l*.43,p.y-ty*l*.43],[p.x+nx*w*.19,p.y+ny*w*.19],[p.x+nx*w+tx*l*.13,p.y+ny*w+ty*l*.13],[p.x+tx*l*.56,p.y+ty*l*.56]],true),k%5?'#d89c71':'#edb785',{opacity:.49+r()*.42});
+ }
+ stroke(fire,'#dda174',.85,{'stroke-dasharray':'6 24 2 3 8 17 1 29',opacity:.64});
+ // Scrapes at the foot are wider and run horizontally as scenery is stacked.
+ const marks=[[17,502,53],[78,497,36],[208,505,44],[287,496,52],[432,501,41],[484,506,64],[645,497,47],[692,501,29],[752,489,31]];
+ marks.forEach(([x,y,w],i)=>{
+   const s=seeded(849+i*121);
+   for(let k=0;k<10;k++){let xx=x+s()*w,yy=y+(s()-.5)*4,l=1+s()**2*7.5;geom.stroke(a,[xx,yy,xx+l*.4,yy-.4,xx+l*.75,yy-.45,xx+l,yy-.9],.24+s()*.82,k%4?'#c19870':'#81573d',790+i*77+k,{opacity:.4+s()*.46})}
+ });
+ rect(0,-112,792,627,ref('paper'),{opacity:.55});
+};
+
+
+/* One person in profile. The high hand takes the weight; the lower one keeps the set from yawing. */
+layers.figure=function(a){
+ const {path,stroke,ellipse,rect,line,group,gradient,fmt,seeded,clip}=a;
+ // Shadows under the soles have a firmer edge than the remote tongues of the projected flame.
+ group({id:'front-contact'},()=>ellipse(-46,1.1,20.0,2.15,'#425147',{opacity:.74}));
+ group({id:'rear-contact'},()=>ellipse(46.6,.4,9.0,1.18,'#425147',{opacity:.71}));
+ group({id:'trailing-leg'},()=>{
+ // The trailing trouser leg and its boot, heel lifting clear of the boards.
+ path('M-8 -97Q1 -103 15 -98L22 -91Q24 -74 30 -60Q32 -53 35 -47L41 -42Q43 -40 44 -37L63 -13L61 -6L51 -3L30 -21L17 -36Q12 -42 9 -49L-11 -70Z','#364b4c');
+ path('M15 -92Q16 -72 25 -56L30 -47L35 -47L40 -43Q37 -41 40 -37L56 -13L51 -8L28 -29L17 -42L13 -57L7 -76Z','#455856');
+ path('M24 -61Q25 -54 29 -46L37 -40L34 -39L27 -42L32 -35L28 -35Q21 -41 19 -49Z','#263d40');
+ path('M22 -36L35 -30L45 -21L55 -9L51 -7Z','#64746a',{opacity:.78});
+ stroke('M15 -89Q17 -73 25 -57T37 -43M42 -37L58 -15','#849083',.84,{opacity:.78});
+ });
+ group({id:'trailing-boot'},()=>{
+ path('M51.5 -14.7L61.9 -17.2Q63.7 -14.3 65.8 -12L69.2 -10.5L70.3 -7.6L68.7 -4.9L62.6 -3.9L59.9 -5L51.9 -.5L44.8 .9Q40.7 1.1 40.2 -.7Q40.3 -3.4 46.5 -5.5L50 -9Z','#484334');
+ path('M52.4 -14L60.9 -15.6L65.2 -11L61.3 -8L57.9 -8.4L53.2 -5.3L48.4 -5.1L51.4 -9.5Z','#78674d');
+ path('M63.8 -11.9Q65.4 -10.7 67.1 -10.6L68 -8.2L63.1 -6.1L60.5 -7.3Z','#5f5240');
+ path('M40.3 -1.8L46.2 -1.7L52 -2.6L59.4 -6.8L62.9 -5.9L69.7 -8L69.3 -5.2L62.7 -3.7L59.9 -4.8L52.4 -.4L45.5 1.0L40.9 .5Z','#26362f');
+ stroke('M41.4 -1.35Q47.3 -.7 52.1 -2.5L59.8 -6.6M63 -5.5l5.4 -1.4','#b8a37d',.76,{'stroke-dasharray':'2.2 .6',opacity:.88});
+ stroke('M51.9 -9.8l3.5 1.1m-4.9 .9l3.5 .9','#bca57c',.64);
+ });
+ group({id:'front-leg'},()=>{
+ // The forward knee bends, gathering the heavy fabric across its front.
+ path('M-13 -101Q-.5 -101 12 -96Q16 -87 7 -77L-8 -59Q-17 -46 -23 -38L-30 -23L-37 -7L-49 -7L-45 -20Q-39 -39 -35 -52L-26 -75Q-25 -87 -20 -94Z','#243d40');
+ path('M-17 -95Q-5 -98 5 -94Q-.8 -86 -9 -75L-24 -56Q-31 -47 -32 -40L-36 -34L-44 -13L-48 -12L-39 -43Q-36 -58 -29 -72Z','#3f5555');
+ path('M-16 -94Q-13 -86 -18 -81L-29 -58Q-29 -53 -26 -51L-34 -42L-33 -47L-37 -43L-34 -56L-27 -73Z','#4f6260');
+ path('M-28 -50Q-24 -51 -19 -51L-26 -47L-33 -35L-37 -33L-35 -41Z','#22383c');
+ path('M-42.2 -18.4L-34.1 -15.1L-37.1 -8L-48.3 -9.7Z','#435854');
+ stroke('M-18 -96Q-21 -87 -24 -77L-34 -56Q-36 -51 -36 -47M-39 -40L-46 -18','#768579',.68,{opacity:.88});
+ stroke('M-45.7 -14.7L-35.3 -11.5','#849383',.69,{opacity:.71});
+ });
+ group({id:'front-boot'},()=>{
+ // Weight is over the downstage foot. The edge of its sole flattens at the toe.
+ path('M-46 -13L-35.2 -10.2L-34.8 -7.4Q-35.1 -5.7 -33.2 -3.2L-32.2 -.1L-39.8 1.5L-48.4 1.7L-60.8 2.3Q-65.8 2.3 -66.8 .7Q-67.6 -.9 -65.4 -2.8L-55.2 -5.4Q-50 -7.8 -46 -13Z','#423f32');
+ path('M-45 -12.1L-36.4 -9.8L-37.2 -5.6L-40.9 -4.9L-48.1 -6.6Z','#7e694d');
+ path('M-55.5 -5Q-51.4 -5.7 -48.1 -8L-44.8 -5.2L-42 -4.1L-49.7 -2.3L-61 -1.7L-64.9 -.6L-65.8 -1.8Z','#665941');
+ path('M-66.4 -.2Q-57.9 -.1 -49.2 -.9L-40.3 -2.6L-34.4 -3L-32.3 -1L-32.3 .6L-41.2 1.8L-48.6 1.6L-60.8 2.5Q-66.3 2.6 -67.4 1.1Z','#29352f');
+ stroke('M-65.6 .2Q-55 .3 -47.6 -1.1L-34.4 -3.0','#c1aa84',.72,{'stroke-dasharray':'2.1 .9',opacity:.89});
+ for(const n of [0,1,2])line(-50+n*2.5,-7.2+n*.49,-47.6+n*2.4,-5.7+n*.34,'#b6a07c',.66);
+ });
+ group({id:'upper-body'},()=>{
+ group({id:'far-arm'},()=>{
+ // Far arm, its thumb on the other side of the bar.
+ path('M-29.8 -154.5Q-39.5 -154 -43.8 -146.8L-54.2 -135.5L-71.7 -143.1L-77.3 -142.5L-80.3 -135L-72.5 -131.8L-50.7 -123.7Q-45.9 -124 -42.2 -127.8L-27 -139.4Z','#344e57');
+ path('M-36.7 -152Q-42 -148.5 -47.4 -140.5L-54.2 -132.8L-74.6 -140.6L-75.8 -137.6L-52.2 -129.7Q-49 -130.7 -46 -134L-33.5 -146Z','#627a7b');
+ path('M-74.4 -143L-78.7 -144.3L-82.3 -137.5L-77.1 -134.2Z','#86938a');
+ path('M-78.8 -144.4L-81.1 -144.8Q-81.5 -148.3 -83.7 -149.4L-84.6 -148.5L-84.3 -145.7L-86.7 -146.9Q-88.2 -147 -88.1 -145.3L-87.5 -142.3L-86.3 -138.4Q-85.1 -136.2 -82.1 -136.9L-79 -139.1Z','#ba9270');
+ stroke('M-86.9 -145.7L-85.4 -142.2M-84.8 -145.2L-83.1 -141.3','#795e47',.68);
+ });
+ group({id:'body-core'},()=>{
+ // Collarbone to hip: a cotton drill coat catches light mainly on the right shoulder.
+ const coat='M-35.5 -151.8Q-31.4 -157.6 -23.9 -157.8Q-15.2 -155.1 -6.3 -147Q3.4 -139.6 9.7 -129.4L19 -114.1L24 -110.3L24.1 -105.7L28 -99L27.1 -93.5Q19 -89.8 8.1 -89.1L-8.3 -90.1L-14.7 -92.6Q-15.6 -103.4 -22.8 -114.8L-34.4 -133.8Q-39.4 -144.5 -35.5 -151.8Z';
+ path(coat,gradient('work-coat',-33,-141,23,-106,[[0,'#354f58'],[.47,'#49646b'],[.82,'#5f7778'],[1,'#738682']]));
+ path('M-22.7 -156.6Q-13.8 -152.9 -5.9 -146.2Q3.4 -137.9 10.7 -127L15.7 -118.5Q11.1 -124.2 5.2 -128.6L1.4 -135.9L-13.3 -148.8L-22.3 -152.9Z','#86948b');
+ path('M-31 -145.3Q-26.3 -145.7 -20.4 -138.4Q-21.6 -126.6 -13 -118.3L-10 -113.3L-1 -105.4L-2.8 -102.8L-14.7 -109.2L-23.7 -122.9Z','#344f57');
+ path('M-18.4 -113.8Q-8 -110.7 1.1 -102.8L14.1 -100.9L7.1 -98.9Q.9 -100 -5.6 -101.9L-12.8 -103.4L-15.3 -106.4Z','#708380');
+ path('M-14.6 -97.2Q-9.6 -94.3 -.5 -93.6Q10.1 -91.9 24.6 -96.1L27.9 -93Q15.2 -88.5 5 -88.6L-10.8 -89.9L-15 -91.3Z','#30494e');
+ stroke('M-13.4 -94.3Q4.3 -89.9 25.7 -95.3','#91a096',.74,{'stroke-dasharray':'2 .9'});
+ stroke('M-22.5 -153.9Q-7.1 -146.1 3.4 -132.8M4.7 -131.8L12.2 -121.7','#a3aaa0',.66);
+ path('M5.7 -119.1L14.2 -121.6L19.4 -113.1L19.2 -108.1L13.4 -105.9L11.1 -109Z','#506a6d');
+ stroke('M6 -118.6L14.1 -120.8L18.4 -113.3L18.4 -109.2L13.2 -107.4L10.4 -111.2','#8f9d92',.65,{'stroke-dasharray':'2.7 .7'});
+ stroke('M7.5 -119.4l8 -2.1','#2e4950',1.35);
+ // A short carpenter's pencil in the pocket, mostly worn to bare wood.
+ line(11.6,-120.9,8.7,-127.2,'#baa47c',1.8);line(8.7,-127.3,8.3,-129,'#343e33',.76);
+ group({id:'head-turn'},()=>{
+ // The head in profile. Each small break in the outline belongs to a feature.
+ path('M-42.8 -165.3L-28.9 -174.1Q-29.6 -168.8 -27.1 -163.1L-20.9 -156.9L-28.6 -150.5L-38.4 -152.3L-40.4 -160.3Z','#987253');
+ path('M-37.8 -164.2L-29.2 -169.3Q-29.1 -163.7 -25.2 -159.8L-30.5 -155.5L-35.3 -156.2Z','#ba9270');
+ path('M-38.6 -154.1L-31.7 -154.7L-26.3 -159.4L-24.5 -157.6L-28.7 -150.7L-35.3 -149.4Z','#b89574');
+ path('M-30 -151.5L-24.5 -158.2L-17.2 -154.7L-24.4 -147.1L-30.8 -147.2Z','#2d464e');
+ path('M-32.3 -151.3L-26.2 -156L-24.4 -156.6L-25.4 -154.3L-30.4 -150Z','#b17559');
+ const head='M-50.4 -179Q-45.1 -185.2 -36.5 -183.7Q-28 -183.1 -25.7 -176.5Q-24.8 -172.4 -28.3 -168L-29.1 -164.9Q-31 -162.2 -33.6 -162.3L-36.2 -157.6Q-38.8 -152.1 -42.6 -152.1L-46.1 -153.2L-46.8 -155.5L-49.1 -156.6L-48.8 -158.6L-50.2 -159.5L-49.8 -161.8Q-52 -162.2 -54.1 -163.6L-53.9 -164.9L-51.2 -169.4Q-52.6 -174.3 -50.4 -179Z';
+ path(head,'#d0a782');
+ path('M-49.5 -173Q-43.9 -175.5 -37.5 -174.3L-34.3 -171.3L-36 -166.6L-39.2 -166L-43.1 -160L-47.6 -158.4L-49.5 -159.6L-49.2 -161.7L-53.7 -163.7L-52.7 -165.1L-50.7 -169.8Z','#ae8969');
+ path('M-43.4 -158.5Q-39.6 -160.1 -37.9 -163.9L-34 -164.7L-35.8 -158.1Q-38.7 -152.4 -42.1 -152.6L-45.6 -153.8L-46.6 -155.6L-43.6 -155.8Z','#ad8668');
+ path('M-53.6 -164.5L-51 -168.8L-50.2 -169L-51.4 -164.4L-52.7 -163.8Z','#e2bc94');
+ stroke('M-49.8 -169.1Q-47.8 -170.2 -45.3 -169.5','#6a5947',.92);stroke('M-49.05 -167.6l2.1 -.35','#453e36',.76);
+ stroke('M-49 -158.5q2.2 -.2 3.3 .65','#88664e',.7);stroke('M-47.4 -156.65l2.5 .2','#dfb18b',.53);
+ path('M-37 -176.7Q-33 -178.1 -27.2 -175.2L-28.2 -169.2L-30.4 -166.9L-32.1 -170.5L-35 -171L-36.8 -167.8L-38.3 -169.4Z','#4b4c40');
+ path('M-34.7 -170.2Q-29.7 -173 -30.6 -168.1Q-31.6 -165.2 -34.6 -164.7L-36.4 -166Z','#c8a180');
+ stroke('M-34.3 -168.5q1.9 -1.65 2.3 -.28q-.1 1.5 -1.75 1.85','#896e54',.72);
+ for(const [x,y,l] of [[-44.2,-155.6,1],[-42.6,-155.8,.72],[-40.4,-156.9,1],[-39.1,-157.6,.74],[-37.8,-158.3,.78],[-43,-154.3,.57],[-39.4,-155.7,.6]])line(x,y,x-.22,y+l,'#806f59',.47,{opacity:.75});
+ // The cap is a soft, shallow dome; the brim is thick enough to throw a shadow across the brow.
+ path('M-56.8 -174.4Q-54.3 -181.5 -50.6 -185.9Q-46.5 -191.3 -38.6 -191Q-30.7 -191.6 -25.8 -187Q-21 -182.4 -21 -176.8L-22.9 -174.2Q-32.7 -178.8 -44.4 -174.4Q-51.6 -170.7 -56.8 -171.7Z','#31484c');
+ path('M-52.4 -182.3Q-47.7 -188.9 -41.5 -189.6Q-37.1 -189.7 -31.6 -186.9L-37.1 -184.6L-47.5 -180.9L-54.1 -177.8Z','#52696a');
+ path('M-37.7 -189.6Q-29.5 -190.2 -25.1 -184.1L-23 -180.4L-24.4 -179.2Q-31.2 -182.3 -36.6 -182.1L-41 -183.6Z','#496063');
+ stroke('M-50.7 -184.8Q-44.1 -189.6 -38.7 -189.5Q-32.1 -190.1 -27.4 -186.9','#93a096',.77);
+ path('M-45.3 -177.2Q-36.5 -180.5 -28.4 -178.5L-22.4 -176.4L-23.1 -173.9Q-31.6 -176.4 -37.8 -175.6L-48.4 -172.5L-59.9 -171.2L-64 -172.3L-63.6 -173.5Z','#253c41');
+ stroke('M-63.1 -173.6Q-55.2 -173.9 -47.5 -176.3M-35.8 -178.1Q-29 -178.5 -23.8 -176.1','#819087',.76);
+ });
+ group({'clip-path':clip('coat-cloth',coat)},()=>{
+   const r=seeded(85021);
+   for(let i=0;i<80;i++){const x=-37+r()*64,y=-157+r()*71;
+     line(x,y,x+.8+r()*.75,y+1.4+r()*1.8,i%3?'#a4aaa0':'#2b4650',.27,{opacity:.23+r()*.19});
+   }
+ });
+ });
+ group({id:'near-arm'},()=>{
+ // The near sleeve folds at the elbow. Short stitches curve around the cuff.
+ path('M-26.6 -149.1Q-34.1 -149.7 -38.3 -143.6L-45.2 -133L-51.9 -126.9L-64.3 -130.5L-73.9 -133.5L-78.9 -132.1L-81.6 -123.5L-74.6 -119.2L-56.5 -113.2Q-50.3 -110.9 -46.5 -112.8L-29.8 -122.8L-21.8 -131.2Q-18.3 -141.3 -26.6 -149.1Z','#46636b');
+ path('M-34 -144.8Q-38.1 -140.3 -41.8 -133.2L-49.6 -125L-55.4 -124.4L-72.6 -130.7L-76.6 -130L-74.9 -132.7L-68.7 -132.1L-52.1 -127.3L-46 -133.1L-39.3 -144.1L-35.2 -147.5Z','#80928e');
+ path('M-22.6 -138.8Q-23.6 -128.4 -34.9 -123.1L-46.7 -114.5L-51.3 -113.6L-54.3 -115L-50 -117.9L-47.5 -119.8L-42.1 -120.8L-39.8 -123.7L-43.5 -122.7L-45.9 -122.8L-38 -128.8L-33.1 -132Z','#344e58');
+ stroke('M-32.2 -147.1Q-26.4 -148.5 -23.5 -143.8M-49.4 -125.4L-55 -126L-67.9 -130.1','#a3aba0',.69);
+ stroke('M-43.4 -119.1l-4.6 3.5l-5.4 .6M-45.7 -122.9l-4.1 1.6','#83938c',.73);
+ path('M-75 -134.3L-69.9 -132.8L-71.4 -129.7L-74.2 -119.5L-80.9 -121.6L-81.7 -124.1L-78.2 -134.1Z','#677d7c');
+ stroke('M-76.8 -132.3L-79.2 -124.2L-78.5 -122.8','#c1bd9e',.68,{'stroke-dasharray':'1.7 .8'});
+ // Skin over the heel of the hand and four overlapping fingertips against the rail.
+ path('M-77.9 -132.4L-80.1 -133.7L-81.7 -137Q-82.9 -138.7 -84.1 -138.7Q-85.5 -138.6 -84.9 -136.7L-83.9 -133.5L-86.9 -135.1Q-88 -135 -87.9 -133.5L-87.1 -129.9L-86.5 -126.6L-84.7 -124.2L-81.1 -122.5L-78.6 -123.2L-77 -129Z','#d1a881');
+ path('M-83.8 -132.4L-85.1 -134L-86.9 -134.5L-86.6 -131.4L-85.4 -127.1L-83.4 -125L-80.5 -124L-79 -126.4L-82.1 -128.3Z','#b28b67');
+ stroke('M-86.9 -132.6l1.25 3.1m.1 -3.9l1.35 3.1m.4 -4l1.25 3.25','#856b50',.59);
+ stroke('M-84.3 -137.6q1.5 .4 2.2 3.0','#ead0a1',.86);
+ });
+ });
+};
+
+
+/* Oblique light makes a painted flame cast a shadow. The narrow opening was sawn out with the rest. */
+layers.plyEdge=function(a,outline,opening){
+ const {path}=a;
+ const back=[5.7,-1.36];
+ path(outline+' '+opening,'#493b2f',{'fill-rule':'evenodd',transform:'translate('+back.join(' ')+')'});
+ // Build the visible returns between the face and its back, including the two cusps at every tip.
+ function returns(d,inside){
+   const points=outlineSamples(d);
+   const strips=[['#4d4433',.73,1],['#b98a5f',.49,.73],['#906643',.24,.49],['#d5a877',.12,.24],['#8f583d',0,.12]];
+   for(const [c,from,to] of strips){
+     const polygons=[];let current=[];
+     function flush(){
+       if(current.length>1){
+         const xy=(v,p)=>[p.x+back[0]*v,p.y+back[1]*v];
+         polygons.push(geom.poly(current.map(p=>xy(from,p)).concat(current.slice().reverse().map(p=>xy(to,p))),true));
+       }current=[];
+     }
+     for(let i=1;i<points.length;i++){
+       const p=points[i-1],q=points[i],ex=q.x-p.x,ey=q.y-p.y;
+       const visible=(back[0]*ey-back[1]*ex)*(inside?-1:1)>-.000001;
+       if(visible){if(!current.length)current.push(p);current.push(q);}else flush();
+     }flush();path(polygons.join(''),c);
+   }
+ }
+ returns(outline,false);returns(opening,true);
+};
+layers.planeLight=function(a,opening){
+ const {rect,path,stroke,gradient}=a;
+ // The front is already partly in the unlit wing. This cool boundary belongs to the stage, not to the painted flame.
+ rect(-3,-117,805,635,gradient('wing-shade-on-paint',125,83,361,161,[[0,'#2d3641',.32],[.48,'#343240',.25],[.71,'#423343',.20],[.80,'#523b44',.11],[.90,'#634347',.032],[1,'#694740',0]]));
+ rect(-114,-126,1080,663,gradient('moving-wing-shade',-90,119,660,277,[[0,'#182b31',.82],[.58,'#253237',.74],[.83,'#3e3c3d',.22],[1,'#454041',0]]),{id:'moving-paint-shade'});
+ stroke('M4 501Q229 465 448 481T779 506','#f0bb80',1.3,{opacity:.36,'stroke-dasharray':'25 3 13 8 27 2 6 9',id:'low-gesso-glint'});
+ stroke(opening,'#e2a273',.89,{opacity:.68,'stroke-dasharray':'13 2 5 1.5 11 4 7 3'});
+};
+layers.workerShadow=function(a){
+ const {group,path}=a;
+ group({transform:'matrix(.96 .008 .508 -.308 1044 701)',opacity:.48,fill:'#3c5349'},()=>{
+   [
+    'M-12 -99Q3 -104 17 -96L23 -84L30 -57L41 -42L63 -16L69 -9L68 -4L61 -4 58 -6 51 0 41 1 40 -2 48 -8 50 -12 30 -29 14 -44 -2 -62 -15 -41 -36 -8 -33 -1 -43 1 -64 2 -67 0 -62 -4 -48 -10 -38 -39 -31 -58 -25 -75Z',
+    'M-34 -154Q-25 -160 -17 -154Q0 -145 10 -130L20 -113 25 -108 24 -104 28 -97 28 -93Q8 -86 -14 -91L-19 -108 -30 -126 -50 -113 -76 -120 -88 -127 -88 -136 -84 -134 -82 -139 -78 -136 -72 -132 -53 -127 -46 -136Z',
+    'M-35 -154L-44 -145L-53 -135L-74 -144L-82 -147L-85 -150L-86 -145L-89 -147L-88 -138L-82 -135L-75 -136L-51 -125L-43 -128L-29 -139Z',
+    'M-42 -153L-48 -156L-49 -161L-54 -164L-51 -171L-64 -172L-63 -174L-55 -175Q-52 -188 -42 -190Q-28 -194 -22 -181L-21 -175L-26 -174L-29 -164L-21 -156L-31 -145Z'
+   ].forEach(d=>path(d,'#3c5349'));
+ });
+};
+layers.lightingBar=function(a){
+ const {path,stroke,line,ellipse,group,rect}=a;
+ stroke('M845 92L1189 55.2','#213635',4.1);
+ stroke('M845 90.9L1189 54.2','#74847a',.88,{opacity:.8});
+ stroke('M844.5 91.8l2.6 -.2M1187.5 54.8l2.1 -.25','#9ba396',1.8);
+ for(const [x,y] of [[882.7,87.8],[1148,59.4]]){
+   path('M'+(x-1.7)+' '+(y-3.1)+'l4.2 -.3 .6 6.3 -4.2 .5Z','#586b60');
+   line(x-.4,y-5.5,x+1,y-1.1,'#8b9889',.62);
+ }
+ group({transform:'translate(1011 74)'},()=>{
+   path('M-3 -.5l7.2 -.7 .7 5.8 -3.0 1 -1.4 -2.4 -3.5 .4Z','#213634');
+   stroke('M1.7 5.4l1.2 8.4q.3 1.8 -1.3 2.3l-11 3.6','#283c37',2.5);
+   stroke('M2.2 5.5L3.6 14l-1.6 2','#819080',.73);
+   // Unlit Fresnel and the two silhouettes of its barn doors; only an edge of the glass catches daylight.
+   group({transform:'translate(-7 24) rotate(-20)'},()=>{
+     path('M-15 -7Q-8 -9 5 -8L12 -6.5Q14 -2 13 4.8L7 8L-14 8Z','#243b38');
+     path('M-9 -6.7L6 -6.7L9 -5L-9 -4.6Z','#556c62');
+     for(let j=0;j<4;j++)line(-7+j*3,-2.5,-7+j*3,4.1,'#718174',.73,{opacity:.74});
+     path('M-17 -8.7L-12.8 -8.5L-12.4 9.2L-16.7 9.8Z','#192f2e');
+     path('M-16.1 -5.8Q-19 -.4 -15.9 6.3L-17.2 6.6Q-20.8 -.1 -17.2 -6.4Z','#819186');
+     path('M-16.5 -8.3L-26 -13.1L-21.6 -5.9L-17.1 -4.7Z M-17.3 5.5L-23.3 6.3L-26.5 13.8L-16.3 9.7Z','#283c37');
+     stroke('M-26 -12.5l9.3 4.5M-23 6.6l-2.9 6.9','#819083',.60);
+     path('M10 -5L16 -3.4L17 3L11 5Z','#354a42');
+   });
+   stroke('M9 24C29 24 32 5 25 3.1Q21 1.8 19.5 -1.6L21 -4','#374b45',1.04);
+   stroke('M10.2 24.5Q22.6 24.1 26.7 17.3','#839184',.45);
+ });
+};
+
+
+'use strict';
+function makePlate() {
+  const W=1500, H=960, output=[], definitions=[];
+  const put=(s)=>output.push(s);
+  const fmt=(v)=>Number(v.toFixed(2));
+  function attributes(a){return Object.entries(a).filter(([,v])=>v!==undefined).map(([k,v])=>' '+k+'="'+v+'"').join('')}
+  function tag(t,a,children=''){return '<'+t+attributes(a)+(children?'>'+children+'</'+t+'>':'/>')}
+  function path(d,fill,extra={}){put(tag('path',{d,fill,...extra}))}
+  function line(x1,y1,x2,y2,color,width=1,extra={}){put(tag('line',{x1:fmt(x1),y1:fmt(y1),x2:fmt(x2),y2:fmt(y2),stroke:color,'stroke-width':fmt(width),...extra}))}
+  function stroke(d,color,width,extra={}){path(d,'none',{stroke:color,'stroke-width':fmt(width),'stroke-linecap':'round','stroke-linejoin':'round',...extra})}
+  function rect(x,y,w,h,fill,extra={}){put(tag('rect',{x:fmt(x),y:fmt(y),width:fmt(w),height:fmt(h),fill,...extra}))}
+  function ellipse(x,y,rx,ry,fill,extra={}){put(tag('ellipse',{cx:fmt(x),cy:fmt(y),rx:fmt(rx),ry:fmt(ry),fill,...extra}))}
+  function group(a,body){put('<g'+attributes(a)+'>');body();put('</g>')}
+  function def(s){definitions.push(s)}
+  function gradient(id,x1,y1,x2,y2,stops){
+    def('<linearGradient'+attributes({id,x1,y1,x2,y2,gradientUnits:'userSpaceOnUse'})+'>'+stops.map(v=>tag('stop',{offset:v[0],'stop-color':v[1],'stop-opacity':v[2]})).join('')+'</linearGradient>');return 'url(#'+id+')';
+  }
+  function clip(id,d){def('<clipPath id="'+id+'">'+tag('path',{d})+'</clipPath>');return 'url(#'+id+')'}
+  const ref=id=>'url(#'+id+')';
+  function seeded(seed){let state=seed>>>0;return ()=>{state=(1664525*state+1013904223)>>>0;return state/4294967296}}
+  function detail(name,...args){if(typeof layers!=='undefined'&&layers[name])layers[name]({W,H,put,fmt,attributes,tag,path,line,stroke,rect,ellipse,group,def,gradient,clip,ref,seeded},...args)}
+  const fire='M0 511 C19 480 48 468 44 427 C43 403 24 382 30 347 C48 367 64 370 74 398 C85 369 62 336 72 301 C82 268 113 252 109 217 C148 243 149 282 139 316 C162 300 180 279 185 251 C195 204 166 187 179 137 C185 115 201 96 208 57 C222 91 212 126 232 148 C247 166 251 186 245 216 C274 190 291 171 290 141 C288 109 275 80 293 50 C309 23 336 4 338 -35 C361 -1 347 34 352 60 C355 84 370 96 363 125 C393 102 421 79 426 45 C429 18 423 -2 438 -32 C454 -65 481 -78 493 -110 C505 -64 476 -25 478 9 C481 41 504 66 496 109 C518 91 536 63 545 31 C556 59 558 86 545 120 C538 143 519 166 524 191 C558 167 595 157 611 117 C621 91 614 69 622 48 C651 80 655 113 642 147 C632 177 603 204 610 239 C639 218 665 212 680 183 C694 159 689 144 694 124 C718 159 712 193 696 220 C683 246 666 260 669 288 C702 267 726 259 741 232 C753 211 750 199 754 183 C774 216 764 247 751 271 C731 302 720 318 725 346 C749 328 769 310 777 283 C789 316 780 348 771 376 C762 401 766 421 779 442 C791 465 787 484 790 511 Z';
+  const vent='M344 279 C353 264 374 244 377 223 C381 204 373 189 384 171 C380 189 401 201 397 223 C393 247 362 266 344 279Z';
+  const cutFace=fire+' '+vent;
+  def('<clipPath id="fire-skin">'+tag('path',{d:cutFace,'clip-rule':'evenodd'})+'</clipPath>');
+  const backShape='M0 514 L4 398 Q25 367 20 322 Q69 350 64 402 Q88 374 80 329 Q71 273 96 245 Q124 208 121 173 Q160 206 150 268 Q177 253 187 216 Q206 167 187 133 Q220 147 235 185 Q258 146 252 112 Q245 68 285 25 Q301 6 305 -21 Q328 17 312 70 Q300 116 333 143 Q335 108 369 77 Q410 41 401 -9 Q440 34 426 83 Q414 136 435 148 Q465 119 463 79 Q495 105 483 168 Q529 121 521 84 Q558 126 538 193 Q530 224 551 246 Q589 218 593 170 Q617 208 603 259 Q592 300 617 317 Q650 296 665 257 Q685 302 663 353 Q650 384 681 413 L689 514 Z';
+  const middle='M-5 511 C17 489 64 471 79 443 C90 419 77 403 86 379 C111 418 128 400 133 372 C139 338 124 314 142 285 C147 323 169 333 161 372 C207 337 222 311 214 274 C209 246 216 210 235 187 C218 237 248 242 244 278 C266 254 292 242 301 212 C314 167 293 140 322 96 C319 141 350 159 334 203 C378 162 397 140 397 101 C400 85 405 72 421 57 C405 99 435 124 421 163 C415 187 396 209 401 231 C441 198 466 170 467 128 C467 98 461 85 474 55 C476 102 503 116 486 162 C471 207 449 230 451 259 C482 246 519 217 530 193 C542 164 557 148 581 134 C559 168 564 191 549 218 C534 248 516 263 523 288 C556 264 580 261 595 241 C612 220 614 200 627 193 C619 226 641 234 615 273 C595 300 570 323 580 346 C610 329 641 313 648 290 C661 318 641 351 639 367 C674 356 686 327 710 319 C692 349 705 366 685 391 C678 403 668 411 668 422 C700 412 736 383 742 368 C743 401 733 424 749 442 C767 463 773 481 799 511 Z';
+  const core='M20 513 C65 491 106 484 119 450 C120 468 120 477 113 488 C162 469 190 444 186 413 C182 395 184 382 194 361 C195 390 214 397 207 417 C246 384 265 366 269 336 C275 308 267 295 287 265 C283 302 307 318 291 351 C278 376 250 400 254 424 C282 410 316 384 322 360 C326 343 330 332 346 317 C337 345 358 354 341 385 C376 359 407 333 412 302 C419 271 410 254 433 227 C425 261 448 274 436 315 C423 352 393 371 400 399 C429 386 460 366 478 340 C491 322 504 315 519 307 C505 333 513 350 490 375 C470 399 445 410 449 437 C487 424 515 411 531 387 C539 374 550 366 563 361 C549 381 560 394 542 415 C531 430 517 440 521 454 C560 435 580 425 607 407 C600 427 586 444 589 457 C627 445 641 421 659 414 C641 449 658 465 686 474 C722 485 752 491 790 513 Z';
+  const lightFlame='M128 513 Q192 486 223 452 Q219 468 209 482 Q263 458 284 426 Q277 453 259 471 Q317 447 350 402 Q348 427 329 448 Q372 432 392 409 Q392 430 377 447 Q419 430 446 402 Q442 425 424 445 Q458 435 478 420 Q470 437 453 452 Q494 449 529 428 Q520 447 504 461 Q541 459 562 448 Q552 464 532 472 Q569 473 595 459 Q589 474 569 482 Q620 481 649 471 Q632 486 607 489 Q656 487 693 504 L770 514 Z';
+  const floorShape='M0 563 L1500 488 L1500 960 L0 960Z';
+  group({id:'stage'},()=>{
+  rect(0,0,W,H,gradient('wall',0,0,850,635,[[0,'#172d30'],[.5,'#304845'],[1,'#647368']]));
+  detail('materials');
+  detail('wall');
+  path(floorShape,gradient('floor',400,540,640,960,[[0,'#686d5d'],[.32,'#9e9e83'],[1,'#b8ae8c']]));
+  group({'clip-path':clip('deck',floorShape)},()=>{
+    
+    
+    detail('deck');
+  });
+  path('M1190 0H1500V538L1188 561Z','#172a29');
+  path('M1248 -15L1460 -15L1432 100L1394 185L1380 312L1346 425L1326 535L1209 555L1254 396L1271 210Z','#233631');
+  detail('wing');
+  group({transform:'translate(760 266) matrix(.75 -.084 0 .75 0 0)'},()=>{
+    path(backShape,'#362f27',{transform:'translate(6 -2)'});
+    path(backShape,gradient('back',120,0,690,535,[[0,'#958268'],[.55,'#987a55'],[1,'#735d42']]));
+    group({'clip-path':clip('back-skin',backShape)},()=>{
+      detail('back',backShape);
+    });
+    rect(-2,501,697,16,'#6a553e');rect(-7,516,707,9,'#33392e');
+    detail('rearWheels');
+  });
+  
+  detail('mainShadow',cutFace);
+  group({id:'truck',transform:'matrix(1 -.125 0 1 174 246)'},()=>{
+    detail('frontRig');
+    detail('plyEdge',fire,vent);
+    path(cutFace,gradient('red',72,0,690,544,[[0,'#bd4c34'],[.48,'#a73629'],[.79,'#92332a'],[1,'#742e2a']]),{'fill-rule':'evenodd'});
+    group({'clip-path':ref('fire-skin')},()=>{
+      path(middle,gradient('cadmium',85,365,690,295,[[0,'#c74428'],[.4,'#dd5230'],[.74,'#d95d35'],[1,'#ac3d2b']]));path(core,gradient('apricot',70,460,685,355,[[0,'#dc703d'],[.57,'#f49354'],[1,'#df7444']]));path(lightFlame,gradient('straw',130,470,770,467,[[0,'#e8a162'],[.4,'#f7bc79'],[.8,'#edb175'],[1,'#d38857']]));
+      detail('paint',fire,middle,core,lightFlame);
+      detail('planeLight',vent);
+    });
+    rect(-4,510,800,11,'#523c32');rect(-7,521,806,7,'#826a50');rect(-8,528,807,5,'#343b31');
+    detail('frontHardware');
+  });
+  group({id:'push-bar'},()=>detail('handle'));
+  // The stagehand is seen in profile, both palms towards the scenery truck.
+  group({transform:'translate(1044 701) scale(.96)'},()=>{
+    detail('figure');
+  });
+  detail('foreground');
+  detail('impression');
+  });
+  group({id:'after-hours'},()=>{
+    rect(0,0,W,H,gradient('unlit-room',1367,397,589,915,[[0,'#0e2120',0],[.43,'#11201f',.63],[1,'#101a1b',.95]]),{id:'dark-adaptation'});
+    ellipse(1377,181,18,7.3,'#253b35',{opacity:.64});
+    path('M1366 182L1390 178Q1379 185 1366 182Z','#b7b58a',{opacity:.66});
+    path('M1365 183Q1376 192 1385 182','#a5a37b',{opacity:.30});
+  });
+  return '<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="960" viewBox="0 0 1500 960" role="img" aria-labelledby="plate-title plate-desc"><title id="plate-title">撤火</title><desc id="plate-desc">剧场散场了。一个戴便帽的舞台工人用双手推着一座装在小轮上的猩红色木板火焰，身后是另一座布景的木背。</desc><defs>'+definitions.join('')+'</defs>'+output.join('')+'</svg>';
+}
+
+const art=document.getElementById('art');art.innerHTML=makePlate();
+const get=id=>document.getElementById(id);
+const truck=get('truck'),shadow=get('truck-shadow'),bar=get('push-bar'),upper=get('upper-body');
+const wheels=[...truck.querySelectorAll('.tread')];
+function eased(a,b,t){const q=Math.min(1,Math.max(0,(t-a)/(b-a)));return q*q*(3-2*q);}
+
+function transform(id,value){get(id).setAttribute('transform',value);}
+function opacity(id,value){get(id).setAttribute('opacity',value.toFixed(4));}
+function dockLighting(t){
+  const open=eased(.015,.235,t)-eased(.695,.96,t);
+  const room=eased(0,.12,t)-eased(.87,1,t);
+  const backstage=eased(.59,.91,t);
+  const nearLeft=1462-109*open,nearY=501+(1462-nearLeft)*.107;
+  const farLeft=894-802*open;
+  get('floor-aperture').setAttribute('d',`M${nearLeft} ${nearY}L1462 501L894 960H${farLeft}Z`);
+  get('floor-penumbra').setAttribute('d',`M${nearLeft-7} ${nearY+1}L1464 501L937 960H${farLeft-65}Z`);
+  opacity('floor-mullion',.28*eased(.43,.76,open));
+  opacity('floor-lip',.28*eased(.01,.23,open));
+  transform('dock-panel',`translate(${72-109*open} 0)`);
+  opacity('dock-opening',.53+.47*open);
+  opacity('dock-light',eased(0,.22,open)*(.54+.46*open));
+  opacity('dark-adaptation',.66*backstage*(1-eased(.94,1,t)));
+  opacity('moving-paint-shade',.14+.70*backstage);
+  transform('moving-paint-shade',`translate(${-226+385*backstage} 0)`);
+  opacity('low-gesso-glint',.43*open*(1-.81*backstage));
+  opacity('stage',room);
+
+  // Reproject from the same base as the truck. Only the light's angle and softness change.
+  const slope=.51+.12*open,tilt=-.327-.025*open;
+  transform('hard-shadow',`matrix(1 -.125 ${slope} ${tilt} ${-116.5-(slope-.53)*511} ${971-(tilt+.322)*511})`);
+  transform('soft-shadow',`matrix(1 -.125 ${slope+.015} ${tilt-.012} ${-122-(slope-.53)*511} ${976-(tilt+.322)*511})`);
+  opacity('cast-shadows',.21+.79*open);
+}
+function pace(t,phases){
+  let distance=0, height=0, tip=0;
+  for(const [start,end,length] of phases){
+    const progress=eased(start,end,t), swing=Math.sin(Math.PI*progress);
+    distance+=length*progress;
+    height+=swing;
+    tip+=swing*(1-2*progress);
+  }
+  return {x:-distance/.96,y:.125*distance/.96,height,tip};
+}
+function placeLeg(id,bootId,contactId,step,pelvis,hipY,ankle,shoePivot,height){
+  const lift=height*step.height, footY=step.y-lift;
+  const a=(pelvis-step.x)/(-98-ankle);
+  const d=(hipY-footY)/(-98-ankle);
+  transform(id,`matrix(1 0 ${a} ${1+d} ${step.x-a*ankle} ${footY-d*ankle})`);
+  transform(bootId,`translate(${step.x} ${footY}) rotate(${21*step.tip} ${shoePivot} ${ankle})`);
+  transform(contactId,`translate(${step.x} ${step.y})`);
+  opacity(contactId,1-.71*step.height);
+}
+function pinArm(id,shoulderX,wristX,wristY,pelvis,hipY,lean,truckX,truckY){
+  // The affine deformation fixes the shoulder. Its grip follows a material point on the bar.
+  const stretchY=truckY-hipY;
+  const stretchX=truckX-pelvis-lean*(wristY+stretchY+98);
+  const sx=stretchX/(wristX-shoulderX),sy=stretchY/(wristX-shoulderX);
+  transform(id,`matrix(${1+sx} ${sy} 0 1 ${-sx*shoulderX} ${-sy*shoulderX})`);
+}
+function paintFrame(phase){
+  const t=phase/(2*Math.PI);
+  const first=eased(.195,.38,t),second=eased(.36,.60,t),third=eased(.575,.85,t);
+  const dx=-44*first-79*second-89*third,dy=-.125*dx;
+  truck.setAttribute('transform','matrix(1 -.125 0 1 '+(174+dx)+' '+(246+dy)+')');
+  shadow.setAttribute('transform','translate('+dx+' '+dy+')');bar.setAttribute('transform','translate('+dx+' '+dy+')');
+  for(const wheel of wheels)wheel.setAttribute('transform','rotate('+(dx/Number(wheel.dataset.radius)*180/Math.PI)+' '+wheel.dataset.hub+' 16.3)');
+  const brace=eased(.093,.186,t)-eased(.26,.37,t),reach=eased(.49,.60,t)-eased(.61,.749,t);
+  const front=pace(t,[[.215,.31,42],[.43,.555,75],[.635,.77,79]]);
+  const rear=pace(t,[[.32,.42,50],[.55,.665,78],[.77,.88,88]]);
+  const pelvis=(-37*first-73*second-91*third-5.3*brace)/.96;
+  const lean=.035+.17*brace+.09*reach-.084*eased(.82,.91,t);
+  const hipY=-.125*pelvis+4.1*brace-3.2*(front.height+rear.height);
+  upper.setAttribute('transform',`matrix(1 0 ${lean} 1 ${pelvis+98*lean} ${hipY})`);
+  const farX=dx/.96,farY=dy/.96;
+  pinArm('far-arm',-30,-85,-143,pelvis,hipY,lean,farX,farY);
+  pinArm('near-arm',-28,-85,-130,pelvis,hipY,lean,farX,farY);
+  transform('head-turn',`rotate(${-10*brace+8*reach+12*eased(.81,.94,t)} -29 -156)`);
+  placeLeg('front-leg','front-boot','front-contact',front,pelvis,hipY,-11,-51,14);
+  placeLeg('trailing-leg','trailing-boot','rear-contact',rear,pelvis,hipY,-14,56,12);
+  transform('worker-shadow',`translate(${pelvis*.96} ${-.12*pelvis})`);
+  dockLighting(t);
+}
+window.DUR=10;
+window.render=(seconds)=>{
+  if(!Number.isFinite(seconds))throw new TypeError('Expected seconds');
+  const t=((seconds%window.DUR)+window.DUR)%window.DUR;
+  paintFrame(t*2*Math.PI/window.DUR);
+};
+window.READY=true;
+if(!params.has('render')){
+  window.render(2.55);
+  const control=document.createElement('label');control.textContent='时间 ';
+  const scrub=document.createElement('input');scrub.type='range';scrub.min=0;scrub.max=10;scrub.step=.04;scrub.value=2.55;
+  scrub.setAttribute('aria-label','动画时间');let frame=0;
+  scrub.oninput=()=>{cancelAnimationFrame(frame);frame=requestAnimationFrame(()=>window.render(Number(scrub.value)));};
+  control.append(scrub);document.body.append(control);
+}
+</script></html>

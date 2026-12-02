@@ -1,0 +1,315 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>系鲸人</title>
+<style>html,body{height:100%;margin:0;background:#151717}body{display:grid;place-items:center}canvas,#art{display:block;width:min(100vw,160vh);height:auto;aspect-ratio:1800/1125}svg{display:block;width:100%;height:100%}#art{position:relative}.blackout{position:absolute;inset:0;background:#111817;pointer-events:none}label{position:fixed;bottom:1rem;left:50%;transform:translateX(-50%);font:14px system-ui;color:#fff;background:#151717e8;padding:.6rem 1rem;border-radius:4px}input{vertical-align:middle}</style>
+<canvas id="plate" width="1800" height="1125" aria-label="系鲸人"></canvas><script>
+'use strict';
+const params=new URLSearchParams(location.search),outputWidth=Number(params.get('w'))||1800;
+
+
+'use strict';
+const W=1800,H=1125, shore=836, canvas=document.getElementById('plate'),ctx=canvas.getContext('2d');
+let seed=77731;function rand(){seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296}
+const tau=Math.PI*2, sin=Math.sin,cos=Math.cos,mix=(a,b,t)=>a+(b-a)*t,clamp=(x,a=0,b=1)=>Math.min(b,Math.max(a,x));
+const grid=Float32Array.from({length:65536},rand);
+function noise(x,y){let i=Math.floor(x),j=Math.floor(y);x-=i;y-=j;x*=x*(3-2*x);y*=y*(3-2*y);
+let n=(i&255)+((j&255)<<8),e=((i+1)&255)+((j&255)<<8);
+return mix(mix(grid[n],grid[e],x),mix(grid[(n+256)&65535],grid[(e+256)&65535],x),y)}
+const im=ctx.createImageData(W,H),pix=im.data;
+function put(i,r,g,b){pix[i]=r;pix[i+1]=g;pix[i+2]=b;pix[i+3]=255}
+const stops=[[0,24,46,57],[.35,54,79,84],[.69,123,136,130],[.87,207,170,137],[1,234,183,143]];
+for(let y=0;y<shore;y++){
+ let t=y/shore,k=0;while(t>stops[k+1][0])k++;let a=stops[k],b=stops[k+1],u=(t-a[0])/(b[0]-a[0]);
+ for(let x=0;x<W;x++){let i=(y*W+x)*4;
+ let n=noise(x*.0017,y*.003),wave=noise(x*.0025,y*.007+3*n),f=noise(x*.004,y*.023+3*wave);
+ let cloud=(wave-.5)*19+(f-.5)*12+(noise(x*.013,y*.08+f*3)-.5)*6;
+ let tarnish=noise(x*.009,y*.009)*.6+noise(x*.032,y*.032)*.4;
+ let light=(x/W-.45)*13+cloud+(tarnish-.5)*10+(rand()-.5)*8;
+ put(i,mix(a[1],b[1],u)+light*1.08,mix(a[2],b[2],u)+light,mix(a[3],b[3],u)+light*.87)
+ }}
+ctx.putImageData(im,0,0);
+function line(points,color,width){ctx.beginPath();points.forEach(([x,y],i)=>i?ctx.lineTo(x,y):ctx.moveTo(x,y));ctx.strokeStyle=color;ctx.lineWidth=width;ctx.stroke()}
+function poly(points,col){ctx.beginPath();points.forEach(([x,y],i)=>i?ctx.lineTo(x,y):ctx.moveTo(x,y));ctx.closePath();ctx.fillStyle=col;ctx.fill()}
+function dot(x,y,r,col){ctx.beginPath();ctx.arc(x,y,r,0,tau);ctx.fillStyle=col;ctx.fill()}
+// A rubbed disc, with the grain of the sky showing through its emulsion.
+ctx.save();ctx.beginPath();ctx.arc(1357,189,49,0,tau);ctx.clip();
+ctx.fillStyle='#d8bd93';ctx.fillRect(1306,139,102,102);
+for(let j=0;j<36000;j++){let x=1307+rand()*100,y=139+rand()*100;ctx.fillStyle=rand()+noise(x*.08,y*.08)>.94?'rgba(255,236,197,.36)':'rgba(72,90,89,.24)';ctx.fillRect(x,y,rand()*2+.4,rand()*1.5+.4)}
+ctx.restore();
+for(let l=0;l<3;l++){let p=[[0,shore+1]];for(let x=0;x<=W;x+=2){let h=noise(x*.0026+l*18,5)*.62+noise(x*.009+l,5)*.27+noise(x*.04,l)*.11;
+ p.push([x,shore-(h**3)*(37-9*l)-8+4*l])}p.push([W,shore+1]);poly(p,['#a59886','#9f9381','#88877a'][l])}
+const background=document.createElement('canvas');
+background.width=W;background.height=shore;
+background.getContext('2d').drawImage(canvas,0,0,W,shore,0,0,W,shore);
+// One school takes the shape of the missing body. Store its ink and lateral
+// offsets in the route frame, then roll the narrow schools past each other.
+const schools=[];
+function shoal(route,count,spread,scale){
+ const normal=()=>Math.sqrt(-2*Math.log(rand()+1e-8))*cos(tau*rand());
+ const fish=[];
+ for(let i=0;i<count;i++){
+ let t=rand();
+ let offset=normal()*(.22+.78*sin(Math.PI*t)**.65)*spread*(.58+.42*cos(t*8)),band=sin(t*12+offset*.009);
+ let size=(.35+rand()**2*2.55)*scale,heading=normal()*.19;
+ let shine=clamp(.5+.4*sin(t*16+offset*.08)+normal()*.18);
+ let color='rgba('+Math.round(mix(87,247,shine))+','+Math.round(mix(116,216,shine))+','+Math.round(mix(119,169,shine))+','+(.43+.46*rand())+')';
+ fish.push({t,offset,band,size,heading,color});
+ }
+ schools.push({route,fish});
+}
+shoal([[108,320],[290,236],[490,209],[632,225],[752,208],[875,158],[998,145],[1080,187],[1134,266],[1197,325]],3300,24,1.22);
+shoal([[381,234],[524,218],[692,251],[806,227],[932,155],[1027,150],[1101,218]],900,12,.88);
+function turnOfShoal(p){
+ for(let lane=0;lane<schools.length;lane++){
+  const {route,fish}=schools[lane];
+  // Interpolated guide frames are shared across all the strokes on a lane.
+  const guide=Array.from({length:601},(_,i)=>{
+   const t=i/600,a=sample(route,t),b=sample(route,clamp(t+.002)),c=sample(route,clamp(t-.002));
+   const heading=Math.atan2(b[1]-c[1],b[0]-c[0]);
+   return [a[0],a[1],heading];
+  });
+  for(const mark of fish){
+   const t=mark.t,inside=sin(Math.PI*t),roll=sin(p-7*t+lane*.83);
+   const shift=inside*(.017*(roll+sin(7*t-lane*.83))+.009*sin(p));
+   const at=clamp(t+shift)*600,i=Math.min(599,Math.floor(at)),u=at-i;
+   const [a,b]=[guide[i],guide[i+1]],heading=mix(a[2],b[2],u);
+   const across=mark.offset*(1+inside*.18*sin(p-8*t+lane))+
+      inside*(10*(sin(p-6*t+.3)-sin(-6*t+.3))+5.2*sin(2*p-7*t)*lane);
+   const x=mix(a[0],b[0],u)-sin(heading)*across,y=mix(a[1],b[1],u)+cos(heading)*across+mark.band*9;
+   const angle=heading+mark.heading+inside*.22*roll,vx=cos(angle)*mark.size,vy=sin(angle)*mark.size;
+   const turn=.7+.3*cos(1.5*roll+mark.offset*.035);
+   poly([[x-vx,y-vy],[x+vx*.19+vy*.24*turn,y+vy*.19-vx*.24*turn],[x+vx,y+vy],[x+vx*.13-vy*.19*turn,y+vy*.13+vx*.19*turn]],mark.color);
+   if(mark.size>1.3){
+    const tail=.22*sin(3*p-13*t+mark.offset*.08);
+    poly([[x-vx*.64,y-vy*.64],[x-vx*1.38+vy*(.31+tail),y-vy*1.38-vx*(.31+tail)],
+       [x-vx*1.27-vy*(.27-tail),y-vy*1.27+vx*(.27-tail)]],mark.color);
+   }
+  }
+ }
+}
+// Bones are individually lofted around their own centre lines.
+const add=(a,b)=>a.map((v,k)=>v+b[k]),sub=(a,b)=>a.map((v,k)=>v-b[k]),mul=(a,s)=>a.map(v=>v*s),len=a=>Math.hypot(...a),unit=a=>mul(a,1/(len(a)||1)),dot3=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2],cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]],lerp=(a,b,t)=>a.map((v,k)=>mix(v,b[k],t));
+function proj(p){let [x,y,z]=p;return [886+105*(x*.976+z*.219),475+105*(-y*.98+z*.192+x*.024),z*.956-x*.214+y*.193]}
+let traces=[];let surface=ctx.getImageData(0,0,W,shore), ink=surface.data,depth=new Float32Array(W*shore).fill(-999);
+const sun=unit([-.36,.92,.14]);
+function triangle(a,b,c){
+ let ax=a[0],ay=a[1],bx=b[0],by=b[1],cx=c[0],cy=c[1];
+ let area=(bx-ax)*(cy-ay)-(by-ay)*(cx-ax);if(Math.abs(area)<.015)return;
+ let x0=Math.max(0,Math.floor(Math.min(ax,bx,cx))),x1=Math.min(W-1,Math.ceil(Math.max(ax,bx,cx))),y0=Math.max(0,Math.floor(Math.min(ay,by,cy))),y1=Math.min(shore-1,Math.ceil(Math.max(ay,by,cy)));
+ for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++){
+ let v=((x+.5-ax)*(cy-ay)-(y+.5-ay)*(cx-ax))/area,w=((bx-ax)*(y+.5-ay)-(by-ay)*(x+.5-ax))/area,u=1-v-w;if(v<0||w<0||u<0)continue;
+ let d=a[2]*u+b[2]*v+c[2]*w,i=y*W+x;if(d<=depth[i])continue;depth[i]=d;
+ let s=clamp(a[3]*u+b[3]*v+c[3]*w),pat=a[4]*u+b[4]*v+c[4]*w;
+ let g=noise(x*.058+pat,y*.055)*.53+noise(x*.15,y*.16)*.24+noise(x*.019,y*.02+pat)*.23;
+ let grain=grid[(Math.imul(x,723)+Math.imul(y,9137))&65535];
+ let axial=a[5]*u+b[5]*v+c[5]*w, ring=a[6]*u+b[6]*v+c[6]*w;
+ let vein=noise(axial*9+pat,ring*67+2.3*noise(axial*4,ring*7+pat));
+ let stria=clamp((vein-.53)*4)*(.3+.7*noise(axial*8,pat));
+ s=clamp(s+(g-.51)*.20+(grain-.5)*.094-.065*stria-.08*clamp((.39-g)*12));
+ let hatch=sin(2.45*y+x*.63+3.5*noise(x*.029,y*.024)+pat*3)>.82?(1-s)*12:0;
+ let warm=clamp(1-Math.abs(s-.56)*2.4),deep=clamp((-d-.23)*.32);
+ let o=i*4;ink[o]=mix(20,252,s)+warm*17-deep*38-hatch;ink[o+1]=mix(48,231,s)-warm*8-deep*20-hatch;ink[o+2]=mix(56,190,s)-warm*14-deep*3-hatch;
+ }}
+function sample(keys,t){let q=t*(keys.length-1),i=Math.min(keys.length-2,Math.floor(q)),f=q-i;
+ let a=keys[Math.max(0,i-1)],b=keys[i],c=keys[i+1],d=keys[Math.min(keys.length-1,i+2)];
+ return b.map((v,k)=>.5*((2*v)+(-a[k]+c[k])*f+(2*a[k]-5*v+4*c[k]-d[k])*f*f+(-a[k]+3*v-3*c[k]+d[k])*f*f*f))}
+function loft(keys,{ref=[0,0,1],N=20,M=18,rough=.05,flute=.03,shade=0}={}){
+ let id=rand()*240,rows=[];
+ for(let i=0;i<=N;i++){
+ let t=i/N,p=sample(keys,t),tang=unit(sub(sample(keys,clamp(t+.001)).slice(0,3),sample(keys,clamp(t-.001)).slice(0,3)));
+ let A=unit(cross(ref,tang)),B=unit(cross(tang,A)),row=[];
+ for(let j=0;j<M;j++){
+ let u=tau*j/M,cu=cos(u),su=sin(u),change=1+rough*(noise(t*6+id,cu*4+su*2)*2-1)+flute*cos(6*u+sin(t*5+id));
+ let v=add(p.slice(0,3),add(mul(A,cu*Math.max(.003,p[3])*change),mul(B,su*Math.max(.003,p[4])*change)));
+ row.push(v)}rows.push(row)}
+ // Short vascular grooves and pores follow the curvature of each large bone.
+ let reach=len(sub(rows[N][0],rows[0][0]));
+ if(reach>.7){
+ const at=(t,v)=>{
+ let z=clamp(t)*(N-.0001),i=z|0,h=((v%1+1)%1)*M,j=h|0,k=(j+1)%M;
+ return proj(lerp(lerp(rows[i][j],rows[i][k],h-j),lerp(rows[i+1][j],rows[i+1][k],h-j),z-i))};
+ for(let k=0;k<Math.ceil(reach*28);k++){
+ let t=rand(),v=rand(),l=(.003+rand()**3*.14)/Math.sqrt(reach),lean=(rand()-.5)*.085,points=[];
+ for(let j=0;j<8;j++){let h=j/7;points.push(at(t+l*h,v+lean*h+.006*sin(h*6+k)))}
+ traces.push([points,.45+rand()*.8,.12+rand()*.32]);
+ }
+ }
+ let points=rows.map((row,i)=>row.map((p,j)=>{
+ let T=sub(rows[Math.min(N,i+1)][j],rows[Math.max(0,i-1)][j]),S=sub(row[(j+1)%M],row[(j+M-1)%M]),norm=unit(cross(S,T));let a=proj(p);
+ a.push(clamp(.42+.60*dot3(norm,sun)+.04*norm[2]+shade+.055*(noise(id+i*.25,j*.4)-.5)),id+.21*i/N,i/N,cos(tau*j/M)*.5);return a}));
+ for(let i=0;i<N;i++)for(let j=0;j<M;j++){let k=(j+1)%M;triangle(points[i][j],points[i+1][j],points[i+1][k]);triangle(points[i][j],points[i+1][k],points[i][k])}}
+function bulb(c,r,shade=0){let keys=[];for(let i=0;i<=8;i++){let a=i*Math.PI/8;keys.push([c[0]-r[0]*cos(a),c[1],c[2],r[1]*sin(a),r[2]*sin(a)])}loft(keys,{shade,N:14})}
+function bone(a,b,r,bulge=.98){let keys=[0,.08,.22,.55,.80,.94,1].map((t,i)=>[...lerp(a,b,t),r*[.18,bulge,.72,.5,.64,bulge,.22][i],r*[.12,.91,.66,.50,.63,.9,.14][i]]);
+ loft(keys,{N:12,M:12,ref:Math.abs(unit(sub(b,a))[2])>.9?[1,0,0]:[0,0,1]})}
+function spine(x){return [x,.41+1.51*Math.exp(-((x+5.7)**2)/8)+.14*sin(x*.91),.27*sin(.8*x)-.16*x]}
+let verts=[];for(let x=-7.9;x<2.54;){let t=(x+7.9)/10.44,r=.033+.29*Math.sin(t*1.64)**.92;let c=spine(x);verts.push({x,r,c});x+=r*1.51+.058}
+for(let {x,r,c} of verts){
+ let [X,Y,Z]=c;let keys=[[-.77,.75],[-.63,1.03],[-.42,1.01],[0,.82],[.52,.95],[.73,1.04],[.80,.76]].map(([k,v])=>[X+r*k,Y,Z,r*v*.84,r*v]);
+ loft(keys,{N:12,M:17,rough:.075});
+ for(let s of [-1,1]){
+ let base=[X,Y+r*.36,Z+s*r*.55],top=[X-r*.52,Y+r*1.76,Z+s*r*.17];
+ loft([[...base,r*.54,r*.40],[X-r*.26,Y+r*1.25,Z+s*r*.52,r*.41,r*.32],[...top,r*.32,r*.2]],{N:8,M:12});
+ let end=[X-r*.87,Y+r*.05,Z+s*r*(1.5+1.48*clamp((x+6)/4))];bone([X,Y,Z+s*r*.61],end,r*.36);
+ }
+ loft([[X-r*.4,Y+r*1.43,Z,r*.45,r*.36],[X-r*.64,Y+r*2.02,Z,r*.38,r*.22],[X-r*(1.1+.27*sin(x)),Y+r*(2.5+.75*cos(x*.58)),Z-.02,r*.31,r*.13],[X-r*(1.21+.3*sin(x)),Y+r*(2.72+.76*cos(x*.58)),Z,r*.10,r*.07]],{N:10,M:12});
+ if(x<-3.1&&x>-7.6){bone([X,Y-r*.55,Z],[X-r*.57,Y-r*(1.3+.6*sin(x)),Z],r*.29)}
+}
+// Paired ribs twist around an empty chamber.
+let moorings=[];let ribs=verts.filter(v=>v.x>-3.28 && v.x<2.45);
+ribs.forEach(({x,c,r},i)=>{let t=i/(ribs.length-1),amp=.30+.70*Math.sin(Math.PI*(.025+.91*t))**.67,wide=.43+.78*amp,drop=.35+1.92*amp;
+ for(let s of [-1,1]){
+ let [X,Y,Z]=c,rad=(.047+.045*amp);
+ let keys=[[X+.08,Y+.12,Z+s*.19,rad*.95,rad],[X-.08,Y+.11,Z+s*wide*.68,rad,rad*.73],[X-.30,Y-.24,Z+s*wide,rad,rad*.72],[X-.45-.28*(1-t),Y-drop*.48,Z+s*wide*1.14,rad*1.04,rad*.7],[X-.64+.20*t,Y-drop*.84,Z+s*wide*.80,rad*.83,rad*.64],[X-.51+t*.36,Y-drop,Z+s*wide*(.26+.17*(1-t)),rad*.57,rad*.46],[X-.43+t*.36,Y-drop+.012,Z+s*wide*.25,rad*.18,rad*.18]];
+ if(s===1)moorings.push(proj(sample(keys,.74)));loft(keys,{ref:[1,0,0],N:36,M:14,shade:s<0?-.24:.02})}});
+// Occiput and sweeping maxillae.
+bulb([2.54,.49,-.11],[.67,.62,.83]);
+for(let s of [-1,1]){
+ let K=(x,y,z,a,b)=>[x,y,-.1+s*z,a,b];
+ loft([K(2.32,.88,.22,.14,.18),K(2.74,1.03,.27,.30,.38),K(3.30,1.07,.39,.30,.45),K(4.09,1.09,.43,.16,.39),K(5.17,.92,.35,.12,.28),K(6.45,.58,.17,.061,.15),K(7.49,.43,.018,.018,.034)],{N:58,M:26,flute:.09});
+ loft([K(2.27,.67,.33,.25,.17),K(2.53,.90,.69,.32,.24),K(2.99,.79,.98,.18,.24),K(3.49,.64,1.10,.13,.18),K(3.73,.41,.92,.065,.12),K(3.78,.30,.74,.032,.055)],{N:32});
+ bulb([2.7,.32,s*.73-.10],[.34,.33,.20],-.04);
+ loft([K(2.63,.25,.74,.14,.13),K(2.99,.18,.91,.11,.14),K(3.44,.29,.99,.085,.09),K(3.71,.44,.94,.06,.08)],{N:24});
+ // The paired premaxillary crests leave a long recessed channel.
+ loft([K(2.63,1.10,.36,.065,.10),K(2.94,1.37,.34,.15,.11),K(3.37,1.38,.38,.095,.12),K(3.94,1.24,.41,.075,.09),K(4.91,1.10,.36,.048,.06),K(6.22,.68,.20,.018,.025)],{N:42,M:15,rough:.12});
+ loft([K(2.50,.49,.62,.14,.12),K(2.54,.74,.88,.17,.11),K(2.83,.89,1.01,.135,.095),K(3.29,.71,1.12,.092,.083),K(3.52,.63,1.14,.035,.04)],{N:26,M:14});
+ // Each lower jaw is one long unbroken bone with a raised coronoid crest.
+ loft([K(2.47,.15,.71,.18,.16),K(2.66,-.06,.89,.34,.27),K(2.98,-.23,1,.27,.24),K(3.64,-.40,1.10,.22,.19),K(4.64,-.58,1.13,.15,.13),K(5.81,-.59,.89,.115,.11),K(6.82,-.46,.49,.09,.08),K(7.47,-.33,.12,.079,.07),K(7.56,-.32,.04,.025,.028)],{N:65,M:22,rough:.055,flute:.08});
+ loft([K(3.25,-.26,1,.18,.13),K(3.17,.02,.99,.13,.10),K(3.03,.28,.98,.035,.047)],{N:12});
+}
+// Scapula, bent paddle, and the separate phalanges of each digit.
+for(let s of [-1,1]){
+ let P=(x,y,z)=>[x,y,s*z];
+ loft([[...P(.02,.72,1.02),.03,.04],[...P(.36,.65,1.12),.42,.083],[...P(.80,.48,1.23),.61,.094],[...P(1.14,.29,1.29),.50,.11],[...P(1.51,-.10,1.34),.20,.16],[...P(1.59,-.26,1.35),.16,.14]],{N:28,flute:.12});
+ bone(P(.18,.88,1.05),P(1.45,-.12,1.42),.11);
+ let shoulder=P(1.57,-.34,1.37),elbow=P(1.36,-.85,1.71),wrist=P(.76,-1.23,2.04);
+ bone(shoulder,elbow,.21);
+ for(let k of [-1,1])bone(add(elbow,[k*.1,-.035,0]),add(wrist,[k*.13,.015,0]),.141);
+ for(let j=0;j<5;j++){
+ let a=add(wrist,[(j-2)*.096,-.10,s*.03]),l=.49+1.09*Math.sin((j+.6)*Math.PI/5.3);bulb(a,[.084,.092,.087]);
+ for(let i=0;i<5;i++){let q=l*(1-i*.113)/4.2;let b=add(a,[-q*(1.03-.105*j),-q*(.22+j*.24-i*.058),s*q*(.42+j*.03)]);bone(lerp(a,b,.08),b,(.079-i*.009)*(1-.035*Math.abs(j-2)));a=b}
+ }}
+// Drypoint edge bites follow real occlusions.
+for(let y=2;y<shore-2;y++)for(let x=2;x<W-2;x++){let i=y*W+x;if(depth[i]<-900)continue;let delta=depth[i]-Math.min(depth[i+1],depth[i+W]);if(delta>.14){let k=delta>4?.78:.84;for(let j=0;j<3;j++)ink[i*4+j]*=k}}
+ctx.putImageData(surface,0,0);
+for(let [pts,w,alpha] of traces){
+ let a=pts[0];
+ for(let j=1;j<pts.length;j++){let b=pts[j],x=Math.round((a[0]+b[0])*.5),y=Math.round((a[1]+b[1])*.5);
+ if(Math.abs(depth[y*W+x]-(a[2]+b[2])*.5)<.035)
+ line([a,b],'rgba(58,60,46,'+alpha+')',w);a=b}
+}
+// The line crosses the keel of the near rib, then hangs with almost no wind.
+// Sea printed from the same plate, stretched and broken by long swells.
+const bonePlate=document.createElement('canvas');
+bonePlate.width=W;bonePlate.height=shore;
+const boneInk=ctx.getImageData(0,0,W,shore);
+for(let i=0;i<depth.length;i++)if(depth[i]<-900)boneInk.data[i*4+3]=0;
+bonePlate.getContext('2d').putImageData(boneInk,0,0);
+const seaSeed=seed;
+const field=ctx.createImageData(W,H),data=field.data;
+function paintFrame(phase){seed=seaSeed;ctx.drawImage(background,0,0);
+turnOfShoal(phase);ctx.drawImage(bonePlate,0,0);
+const sky=ctx.getImageData(0,0,W,shore).data;
+data.set(sky);
+const ax=sin(phase),ay=1-cos(phase);
+const time=phase/tau;
+const rise=(a,b)=>{const u=clamp((time-a)/(b-a));return u*u*(3-2*u)};
+const pull=rise(.17,.39)-rise(.51,.76);
+const release=rise(.47,.65)-rise(.67,.94);
+const boatX=1006+23*ax+33*pull+7*ay,boatY=908-10*pull+5*sin(phase-.57)+3*ay;
+const tilt=.073*ax-.112*pull+.073*release;
+const skiffPoint=(x,y)=>[boatX+x*cos(tilt)-y*sin(tilt),boatY+x*sin(tilt)+y*cos(tilt)];
+for(let y=shore;y<H;y++){
+ let t=(y-shore)/(H-shore), nrow=noise(y*.14,63), short=noise(y*1.5,80);
+ for(let x=0;x<W;x++){
+ const drift=Math.min(1,t*8);
+ const long=sin(y*.096-x*.004-1.3*ax);
+ const cross=sin(y*.157+x*.0061+1.1*ay-.68*ax);
+ const pocket=noise(x*.0041,y*.058);
+ const tide=drift*(long*(.42+.58*pocket)+.29*cross);
+ const wakeX=x-boatX,wakeY=y-boatY;
+ const crease=clamp(1-Math.abs(wakeX)/152)*clamp(1-Math.abs(wakeY)/22);
+ const keel=crease*sin((wakeY-Math.abs(wakeX)*.078)*.63);
+ let wave=noise(x/(11+75*t)+drift*1.34*ax+tide*.55,y/(1.4+3*t)+drift*.70*ay+tide*.7+keel*.71),
+     swell=noise(x/(68+147*t)-drift*.62*ay,y/(5+t*7)+drift*.82*ax),fine=noise(x/(4+18*t),y*.77);
+ let sx=clamp(x+(wave-.5)*(18+132*t)+(swell-.5)*44*t+tide*(2+12*t),0,W-1);
+ const sy=clamp(shore-2-(y-shore)*(1.86+.27*swell)+(swell-.5)*(12+135*t)+(nrow-.5)*26*t+tide*5.7+keel*4.8,0,shore-1);
+ const ix=Math.floor(sx),iy=Math.floor(sy),ii=(iy*W+ix)*4,rx=ix<W-1?4:0,ry=iy<shore-1?W*4:0;
+ let n=(wave-.5)*12+(short-.5)*5+(rand()-.5)*6+(fine-.5)*6;
+ let shine=clamp((wave+.22*fine-.69)*3.8)*(.35+.65*swell);
+ let amt=.56-.24*t+.28*shine, glow=shine*(21+9*(1-t))+Math.max(0,keel)*(.9+4*pull),i=(y*W+x)*4;
+ putSea(0,22+glow);putSea(1,52+glow*.85);putSea(2,58+glow*.63);
+ function putSea(c,base){
+   const printed=mix(mix(data[ii+c],data[ii+rx+c],sx-ix),mix(data[ii+ry+c],data[ii+ry+rx+c],sx-ix),sy-iy);
+   data[i+c]=mix(base,printed,amt)+n;
+ }data[i+3]=255
+ }}
+ctx.putImageData(field,0,0);
+// A hand-knotted net. Each surviving knot pulls on two strands.
+let thread=(path,w,alpha,light=false)=>line(path,light?'rgba(243,176,112,'+alpha+')':'rgba(144,53,36,'+alpha+')',w);
+function hang(i,j,rows,cols,sag,tear){
+ let a=moorings[i],b=moorings[j],grain=rand()*6;
+ function knot(c,r){
+ let u=c/cols,v=r/rows,belly=sin(Math.PI*u);
+ let slack=sag*belly**.8;
+ const rib=mix(i,j,u),load=pull*Math.exp(-((rib-6)**2)/5.9);
+ const billow=14*v*belly*sin(phase-1.6*v-1.3*u)+9*load*belly*v;
+ const rise=load*slack*(.21+.36*v);
+ return [mix(a[0],b[0],u)+billow+v*(6+14*belly)+sin(v*4+grain+u*3)*v*4,
+ mix(a[1],b[1],u)+slack*.75+v*(7+slack*(1.4+.35*sin(u*5+grain)))+3*sin(c*.74+grain)*v-rise]}
+ for(let r=0;r<=rows;r++)for(let c=0;c<=cols;c++){
+ if(r>rows*(.4+.6*noise(c*.24,tear))+1)continue;
+ let k=knot(c,r);
+ if(c<cols&&r===0)thread([k,knot(c+1,r)],1.28,.78);
+ if(r<rows)for(let side of [-1,1]){
+ if((c+r)%2||c+side<0||c+side>cols||rand()<.025+r/rows*.1)continue;
+ let l=knot(c+side,r+1);thread([k,[(k[0]+l[0])/2,(k[1]+l[1])/2+.55],l],.76,.42+.33*rand(),rand()<.17)
+ }
+ if(r>rows*.33&&rand()<.06){let d=rand()**2*22;thread([k,[k[0]+1,k[1]+d]],.65,.42)}
+ }}
+hang(0,3,13,30,34,7);hang(2,6,16,40,41,21);hang(6,9,12,30,29,53);
+const shoulder=[-16+6*pull,-21-1.3*pull],elbow=[-21+3.4*pull,-17-1.1*pull];
+const grip=[-26+8.5*pull,-17-2.9*pull],head=[-16.7+7.4*pull,-26-1.4*pull];
+let origin=moorings[6],hand=skiffPoint(...grip);
+const tether=[];
+for(let i=0;i<=75;i++){
+ const u=i/75,belly=sin(Math.PI*u);
+ const x=mix(origin[0],hand[0],u)-belly*(45-38*pull)+belly*9*release*sin(6*u-2);
+ const y=mix(origin[1],hand[1],u)+belly*(17-11*pull)+belly*6*release*sin(7*u+.5);
+ tether.push([x,y]);
+}
+thread(tether,2.09,.92);thread(tether.map(([x,y])=>[x+.26,y-.41]),.53,.36,true);
+for(let k=0;k<3;k++){let q=moorings[6+k],dest=moorings[6];ctx.beginPath();ctx.moveTo(q[0]-3,q[1]-4);ctx.bezierCurveTo(q[0]-3,q[1]+24+k*5,dest[0]+3,dest[1]+30,dest[0],dest[1]+16);ctx.strokeStyle='rgba(155,60,40,.69)';ctx.lineWidth=.95;ctx.stroke()}
+// The skiff, with a single standing figure paying out the line.
+for(let i=0;i<1550;i++){
+ let t=rand()**1.42,y=shore+1+(H-shore)*t;
+ let offset=(rand()+rand()+rand()-1.5)*(22+t*158);
+ let x=1357+offset+12*sin(t*12),w=(1+rand()**2*11)*(t+.25);
+ if(noise(x*.019,y*.24)>.42)line([[x-w,y],[x+w,y+(rand()-.5)*.35]],'rgba(243,211,163,'+(.08+.25*rand())+')',.45+t*.65);
+}
+ctx.save();ctx.translate(boatX,boatY);ctx.rotate(tilt);
+for(let i=0;i<47;i++){let y=rand()*18,x=(rand()-.5)*85*(1-y/24);line([[x-2-rand()*5,y+2],[x+rand()*6,y+2]],'rgba(43,58,55,.30)',.7+rand())}
+poly([[-43,-9],[-30,-5],[15,-3],[42,-9],[36,-2],[21,4],[-22,4],[-33,1]],'#253c3e');
+line([[-43,-9],[-24,-5],[13,-3],[42,-9]],'#e2b384',1.5);
+const [sx,sy]=shoulder,hip=[-17+3.2*pull,-13+1.1*pull];
+poly([[-23,-5],[-21,-13],[-20,sy], [sx-2,sy-2],[sx+2.9,sy-.9],[hip[0]+4,hip[1]],
+ [-9,-6],[-13,-6],[hip[0]-.25,hip[1]+1.1],[-18,-5]],'#273835');
+line([[sx+1.4,sy-.6],[hip[0]+2.2,hip[1]]],'rgba(111,101,79,.58)',1);
+dot(...head,2.8,'#263b3c');line([shoulder,elbow,grip],'#293c39',2.2);dot(...grip,.91,'#997b5f');
+line([[-4,-7],[17,-14],[32,-15]],'#574c3a',1.7);
+dot(20,-8,2.4,'#f5b866');dot(20,-8,.95,'#fff2b9');ctx.restore();
+
+}
+window.DUR=10;
+window.render=(seconds)=>{
+  if(!Number.isFinite(seconds))throw new TypeError('Expected seconds');
+  const t=((seconds%window.DUR)+window.DUR)%window.DUR;
+  paintFrame(t*2*Math.PI/window.DUR);
+};
+window.READY=true;
+if(!params.has('render')){
+  window.render(0);
+  const control=document.createElement('label');control.textContent='时间 ';
+  const scrub=document.createElement('input');scrub.type='range';scrub.min=0;scrub.max=10;scrub.step=.04;scrub.value=0;
+  scrub.setAttribute('aria-label','动画时间');let frame=0;
+  scrub.oninput=()=>{cancelAnimationFrame(frame);frame=requestAnimationFrame(()=>window.render(Number(scrub.value)));};
+  control.append(scrub);document.body.append(control);
+}
+</script></html>

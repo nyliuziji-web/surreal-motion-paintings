@@ -1,0 +1,1919 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>虫食谱</title>
+<style>html,body{height:100%;margin:0;background:#151717}body{display:grid;place-items:center}canvas,#art{display:block;width:min(100vw,144.23076923076923vh);height:auto;aspect-ratio:1500/1040}svg{display:block;width:100%;height:100%}#art{position:relative}.blackout{position:absolute;inset:0;background:#111817;pointer-events:none}label{position:fixed;bottom:1rem;left:50%;transform:translateX(-50%);font:14px system-ui;color:#fff;background:#151717e8;padding:.6rem 1rem;border-radius:4px}input{vertical-align:middle}</style>
+<canvas id="painting" width="1500" height="1040" aria-label="虫食谱"></canvas><script>
+'use strict';
+const params=new URLSearchParams(location.search),outputWidth=Number(params.get('w'))||1500;
+
+
+"use strict";
+/* 虫食谱 · an orthographic, software-rendered still life.
+   Geometry, surface colour, perforations and light are drawn here. */
+const W = 1500, H = 1040, TAU = Math.PI * 2;
+const {sin, cos, abs, pow, exp, sqrt, floor, min, max, PI, hypot} = Math;
+const sat = (x, a = 0, b = 1) => max(a, min(b, x));
+const mix = (a, b, t) => a + (b - a ) *t;
+function smooth(a, b, x) {
+  const t = sat((x - a ) /(b - a));
+  return t * t * (3 - 2 * t)
+}
+function hash(x, y = 0, k = 0) {
+  let n = Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263) + Math.imul(k | 0, 2246822519) | 0;
+  n = Math.imul(n ^ (n >>> 13), 1274126177);
+  return ((n ^ (n >>> 16) ) >>>0 ) /4294967296
+}
+function noise(x, y, k = 0) {
+  const i = floor(x), j = floor(y);
+  let a = x - i, b = y - j;
+  a = a * a * (3 - 2 * a);
+  b = b * b * (3 - 2 * b);
+  return mix(mix(hash(i, j, k), hash(i + 1, j, k), a), mix(hash(i, j + 1, k), hash(i + 1, j + 1, k), a), b)
+}
+function rand(seed) {
+  let a = seed;
+  return () => {
+    a |= 0;
+    a = a + 0x6D2B79F5 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14 ) >>>0 ) /4294967296
+  }
+}
+const plus = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const mul = (a, k) => [a[0] * k, a[1] * k, a[2] * k];
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const unit = a => mul(a, 1 / (hypot(a[0], a[1], a[2]) || 1));
+const blend = (a, b, t) => [mix(a[0], b[0], t), mix(a[1], b[1], t), mix(a[2], b[2], t)];
+const proj = ([x, y, z]) => [151 + .942 * x - .336 * y, 344 + .267 * x + .753 * y - .656 * z];
+const view = unit([.2204, .618, .8008]), source = unit([-.57, -.89, 1]);
+const halfway = unit(plus(view, source)), sunX = .57, sunY = .89;
+const css = (r, g, b, a = 1) => 'rgba(' + [r | 0, g | 0, b | 0, a].join(',') + ')';
+function canvas2(w, h) {
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  return c
+}
+function addLine(g, points, closed = false) {
+  if (!points.length)return;
+  g.moveTo(...points[0]);
+  for (let i = 1; i < points.length; i++)g.lineTo(...points[i]);
+  if (closed)g.closePath()
+}
+function stroke(g, points, color, width = 1) {
+  g.beginPath();
+  addLine(g, points);
+  g.strokeStyle = color;
+  g.lineWidth = width;
+  g.lineCap = 'round';
+  g.lineJoin = 'round';
+  g.stroke()
+}
+function patch(g, points, color) {
+  g.beginPath();
+  addLine(g, points, true);
+  g.fillStyle = color;
+  g.fill()
+}
+const steps = (n, f) => Array.from({length: n + 1}, (_, i) => f(i / n));
+function strip(g, points, width, color, shiftX = 0, shiftY = 0) {
+  const left = [], right = [];
+  for (let j = 0; j < points.length; j++) {
+    const q = points[j],
+      d = points[min(points.length - 1, j + 1)],
+      e = points[max(0, j - 1)],
+      dx = d[0] - e[0],
+      dy = d[1] - e[1],
+      k = width(j / (points.length - 1)) * .5 / (hypot(dx, dy) || 1);
+    left.push([q[0] + shiftX - dy * k, q[1] + shiftY + dx * k]);
+    right.push([q[0] + shiftX + dy * k, q[1] + shiftY - dx * k])
+  }
+  patch(g, left.concat(right.reverse()), color)
+}
+function catmull(pts, t) {
+  const pos = sat(t) * (pts.length - 1),
+    i = min(pts.length - 2, floor(pos)),
+    q = pos - i,
+    q2 = q * q,
+    q3 = q2 * q,
+    a = pts[max(0, i - 1)],
+    b = pts[i],
+    c = pts[i + 1],
+    d = pts[min(pts.length - 1, i + 2)];
+  return b.map((_, k) => .5 * ((2 * b[k] ) +(-a[k] + c[k] ) *q + (2 * a[k] - 5 * b[k] + 4 * c[k] - d[k] ) *q2 + (-a[k] + 3 * b[k] - 3 * c[k] + d[k] ) *q3))
+}
+function surfaceTex(c) {
+  const ctx = c.getContext('2d');
+  return {w: c.width, h: c.height, data: ctx.getImageData(0, 0, c.width, c.height).data}
+}
+const material = (color, kind = 'matte', props = {}) => Object.assign({color, kind}, props);
+const white = [255, 255, 255];
+/* A vertex carries ordinary world coordinates as well as its two shadow-plate
+   coordinates. Each triangle may carry a painted surface in local UV space. */
+class Studio {
+  constructor() {
+    this.triangles = [];
+    this.vertices = []
+  }
+  point(p, n, mat, uv = [0, 0], tone = 1, tint = null) {
+    const c = tint || mat.color, ndl = max(0, dot(n, source)), up = sat(.5 + .5 * n[2]), facing = sat(dot(n, view));
+    let k = .31 + .22 * up + .53 * ndl, r = 0, g = 0, b = 0;
+    if (mat.kind === 'leaf') {
+      const grazing=(1-smooth(.18,.89,facing))*(1-.43*ndl);
+      const height=smooth(50,120,p[2]);
+      const glaze=.075*pow(max(0,dot(n,halfway)),12);
+      k = .48 + .14 * up + .40 * ndl + .067 * grazing + .028 * height + glaze;
+      r = 3.6 * ndl + 3.4 * height + 16*grazing;
+      g = 1.3 * ndl + 1.3 * height + 7*grazing;
+      b -= 3.5*grazing;
+    }
+    if (mat.kind === 'metal' || mat.kind === 'steel') {
+      const refl = sub(mul(n, 2 * dot(n, view)), view), zz = refl[2], rx = refl[0], ry = refl[1];
+      const band = exp(-pow((zz - .43 - .23 * rx + .08 * ry ) /.17, 2)),
+        slit = exp(-pow((zz - .75 + .12 * rx - .08 * ry ) /.066, 2));
+      const horizon = smooth(-.2, .38, zz),
+        stripe = exp(-pow((zz + .29 + .24 * rx ) /.14, 2)),
+        sp = pow(max(0, dot(n, halfway)), 32);
+      const f = mat.shine ?? 1;
+      k = (.29 + .15 * up + .20 * ndl ) +f * (.14 * horizon + .29 * band + .19 * slit + .095 * stripe + .13 * sp);
+      r = f * (7 * horizon + 33 * band + 39 * slit + 44 * sp);
+      g = f * (11 * horizon + 32 * band + 37 * slit + 38 * sp);
+      b = f * (16 * horizon + 29 * band + 31 * slit + 30 * sp);
+      if (mat.kind === 'steel') {
+        b += 5 * horizon;
+        r += 3 * ndl
+      }
+    } else if (mat.kind === 'lacquer' || mat.kind === 'worm') {
+      const s = pow(max(0, dot(n, halfway)), mat.kind === 'worm' ? 18 : 30) * (mat.shine ?? 1);
+      r += s * 25;
+      g += s * 23;
+      b += s * 17;
+      if(mat.kind==='worm'){
+        const edge=pow(1-facing,2.2)*(.48+.52*up);
+        r+=19*edge;g+=14*edge;b+=3*edge;
+      }
+    }
+    if (mat.lift)k += mat.lift;
+    const pool = .905 + .104 * exp(-pow((p[0] - 280 ) /560, 2) - pow((p[1] + 54 ) /380, 2));
+    k *= pool;
+    r *= pool;
+    g *= pool;
+    b *= pool;
+    const q = proj(p),
+      v = {x: q[0], y: q[1], z: p[2], lx: p[0] + sunX * p[2], ly: p[1] + sunY * p[2], u: uv[0], v: uv[1], r: (c[0] * k + r ) *tone, g: (c[1] * k + g ) *tone, b: (c[2] * k + b ) *tone};
+    this.vertices.push(v);
+    return v
+  }
+  tri(a, b, c, m) {
+    this.triangles.push([a, b, c, m])
+  }
+  grid(nu, nv, fun, mat) {
+    let rows = [];
+    for (let j = 0; j <= nv; j++) {
+      const row = [];
+      for (let i = 0; i <= nu; i++) {
+        let o = fun(i / nu, j / nv);
+        row.push(this.point(o.p, o.n, mat, o.uv, o.tone, o.tint))
+      }
+      if (j) {
+        let prev = rows;
+        for (let i = 0; i < nu; i++) {
+          this.tri(prev[i], prev[i + 1], row[i + 1], mat);
+          this.tri(prev[i], row[i + 1], row[i], mat)
+        }
+      }
+      rows = row
+    }
+  }
+  face(p, mat, n = null, uv = null, tone = 1) {
+    const norm = n || unit(cross(sub(p[1], p[0]), sub(p[2], p[0])));
+    const v = p.map((a, i) => this.point(a, norm, mat, uv ? uv[i] : [0, 0], tone));
+    for (let i = 1; i + 1 < v.length; i++)this.tri(v[0], v[i], v[i + 1], mat)
+  }
+}
+function box(sc, a, b, mat, side = mat) {
+  const[x0, y0, z0] = a, [x1, y1, z1] = b;
+  const t = side;
+  sc.face([[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]], mat, [0, 0, 1]);
+  sc.face([[x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0]], t, [-1, 0, 0]);
+  sc.face([[x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]], t, [1, 0, 0]);
+  sc.face([[x0, y1, z0], [x0, y1, z1], [x1, y1, z1], [x1, y1, z0]], t, [0, 1, 0]);
+  sc.face([[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]], t, [0, -1, 0])
+}
+/* Turned solids use explicit cross-sections. Hard shoulders have their own
+   normals. This is also how the grooves and the rolled rims catch the light. */
+function turned(sc, center, axis, profile, mat, facets = 72, opts = {}) {
+  const zi = unit(axis),
+    ref = abs(zi[2]) > .91 ? [0, 1, 0] : [0, 0, 1],
+    ax = unit(cross(zi, ref)),
+    ay = unit(cross(zi, ax));
+  const anchor = (s, r, a) => plus(center, plus(mul(zi, s), plus(mul(ax, r * cos(a)), mul(ay, r * sin(a)))));
+  for (let j = 1; j < profile.length; j++) {
+    const[s0, r0] = profile[j - 1], [s1, r1] = profile[j];
+    let ds = s1 - s0, dr = r1 - r0, len = hypot(ds, dr) || 1;
+    const here = opts.band ? opts.band(j, mat) : mat;
+    const row0 = [], row1 = [];
+    for (let i = 0; i <= facets; i++) {
+      const a = i * TAU / facets,
+        rad = plus(mul(ax, cos(a)), mul(ay, sin(a))),
+        n = plus(mul(rad, ds / len), mul(zi, -dr / len));
+      const tone = opts.tone ? opts.tone(j, a) : 1;
+      row0.push(sc.point(anchor(s0, r0, a), n, here, [0, 0], tone));
+      row1.push(sc.point(anchor(s1, r1, a), n, here, [0, 0], tone))
+    }
+    for (let i = 0; i < facets; i++) {
+      sc.tri(row0[i], row1[i], row1[i + 1], here);
+      sc.tri(row0[i], row1[i + 1], row0[i + 1], here)
+    }
+  }
+}
+function tube(sc, curve, radius, mat, along = 40, around = 18, extra = null) {
+  const ref = ([0, 1, 0]);
+  sc.grid(along, around, (t, h) => {
+    const p = curve(t),
+      d = unit(sub(curve(sat(t + .001)), curve(sat(t - .001)))),
+      e = unit(cross(d, abs(dot(d, ref)) > .94 ? [1, 0, 0] : ref)),
+      f = unit(cross(d, e)),
+      a = h * TAU,
+      n = plus(mul(e, cos(a)), mul(f, sin(a))),
+      r = typeof radius === 'function' ? radius(t) : radius;
+    let o = {p: plus(p, mul(n, r)), n};
+    if (extra)Object.assign(o, extra(t, a, n));
+    return o
+  }, mat)
+}
+function ellipsoid(sc, c, r, mat, extra = null, nu = 25, nv = 13) {
+  sc.grid(nu, nv, (u, v) => {
+    const a = u * TAU,
+      b = (v - .5 ) *PI,
+      rx = cos(a) * cos(b),
+      ry = sin(a) * cos(b),
+      rz = sin(b),
+      n = unit([rx / r[0], ry / r[1], rz / r[2]]);
+    return {p: [c[0] + r[0] * rx, c[1] + r[1] * ry, c[2] + r[2] * rz], n, ...(extra ? extra(u, v, n) : {})}
+  }, mat)
+}
+function cylinder(sc, a, b, r, mat, facets = 32) {
+  const dx = sub(b, a), L = hypot(...dx);
+  turned(sc, a, dx, [[0, 0], [0, r], [L, r], [L, 0]], mat, facets)
+}
+
+/* The blade has two coordinate systems. Its vascular field is laid out flat
+   first, then the same coordinates lift the paper-thin lamina between ribs. */
+const BW = 1120, BH = 660, halfAtlas = 300;
+const uvxy = (u, v) => [BW * u, BH / 2 + halfAtlas * v];
+const roots = {};
+for (const side of [-1, 1]) {
+  const a = [0], rq = rand(748 + side * 23);
+  for (let i = 1; i < 17; i++)a.push((i + (.54 * rq() - .27) + .23 * side ) /17);
+  a.push(1);
+  roots[side] = a
+}
+function bladeWidth(u, s) {
+  const a = sat(u);
+  return 282 * pow(max(0, sin(PI * pow(a, .79))), .75) * (s < 0 ? .95 : 1.05) * (1 + .045 * sin(9 * u + 2 * s) + .025 * sin(18 * u - 1.7 * s))
+}
+function spineY(u) {
+  return 14 * sin(7 * u) - 34 * cos(3 * u) - 18 * sin(3.2 * u)
+}
+function veinAt(a, t, s) {
+  return a + pow(max(0, sin(PI * a)), .77) * (.145 * t + .048 * sin(PI * t)) * (1 + .105 * sin(31 * a + 2 * s)) + .0036 * sin(PI * t) * sin(3.5 * PI * t + 44 * a + s) * sin(PI * a)
+}
+function ribFraction(u, t, s) {
+  const r = roots[s];
+  let lo = 0, hi = r.length - 1;
+  while (hi - lo > 1) {
+    const m = (hi + lo ) >>1;
+    if (veinAt(r[m], t, s) > u)hi = m; else lo = m
+  }
+  const q = veinAt(r[lo], t, s), p = veinAt(r[hi], t, s);
+  return sat((u - q ) /(p - q || 1))
+}
+function restLeaf(u, v) {
+  const s = v < 0 ? -1 : 1,
+    a = abs(v),
+    c = max(0, sin(PI * sat(u))),
+    free = 1 - smooth(.61, .81, u),
+    fold = ribFraction(u, min(a, 1), s);
+  const x = 35 + 1075 * u + v * 11 * c + 24 * v * v * c * sin(2 * PI * u + .8);
+  const width = bladeWidth(u, s),
+    edgeT = sat((a - .855 ) /.145),
+    roll = (s < 0 ? 2.11 * exp(-pow((u - .279 ) /.119, 2)) + .61 * exp(-pow((u - .57 ) /.10, 2)) : 2.18 * exp(-pow((u - .365 ) /.091, 2)) + 1.33 * exp(-pow((u - .581 ) /.076, 2)) ) *free;
+  const curlY = roll > .001 ? .145 * width * (sin(roll * edgeT) / roll - edgeT) : 0,
+    curlZ = roll > .001 ? .145 * width * (1 - cos(roll * edgeT)) / roll : 0;
+  const y = spineY(u) + v * width + s * curlY;
+  const mid = 23 + 103 * exp(-pow((u - .205 ) /.215, 2)) + 67.0 * smooth(.45, .735, u);
+  const wav = a * (-34 + 14 * sin(8 * u + .8 * s)) + a * a * (47 * sin(10 * u + 1.5 * s) + 20 * s) + 12 * a * a * sin(29 * u + 2 * s);
+  const z = mid + free * c * wav + curlZ + pow(c, .6) * (1 - .80 * smooth(.7, .9, u)) * (6.3 * sin(PI * fold) * sqrt(a) * (1 - .20 * a) + 1.55 * sin(3 * PI * fold + .8) * a * a) - 4 * c * exp(-a * 30);
+  return [x, y, z]
+}
+function leafRipple(t){
+  if(t<=0||t>=.24)return 0;
+  return smooth(0,.027,t)*(1-smooth(.07,.24,t))
+    *(sin(t*37)+.22*sin(t*77));
+}
+function bendLamina(u,v,p){
+  const pin=1-smooth(.68,.83,u);
+  const broad=sin(PI*sat(u));
+  const lag=(.80-u)*.23;
+  const release=1-smooth(.86,.986,time);
+  const blade=leafRipple(time-.204-lag)+.71*leafRipple(time-.449-lag)-.42*release*leafRipple(time-.73-lag);
+  const lip=abs(v);
+  const wrap=.63+.37*sin(TAU*u*.72+.7);
+  const hinge=feedTravel*pin;
+  return [
+    p[0]+hinge*(.40+.60*smooth(.0,.26,u)) + blade*pin*3.1*v,
+    p[1]+hinge*(.095+.09*v)+blade*pin*8.4*v*lip*wrap,
+    p[2]+pin*(.17*feedTravel*broad*(.65+.35*smooth(-.08,.08,v))+blade*(6+37*lip*lip)*wrap)
+  ];
+}
+function leaf3(u,v){return bendLamina(u,v,restLeaf(u,v));}
+function edgeV(u, s) {
+  const ripple = (u * (s > 0 ? 43 : 47) + .40 * sin(8 * u + s) + 2 ) %1;
+  return s * (1 - sin(PI * u) * (.015 * (1 - ripple) + .0035 * noise(u * 230, 3 + s, 58) + .003 * sin(165 * u + s)))
+}
+function makeHoles() {
+  const r = rand(9118), h = [];
+  const pitches = [0, 2, 4, 2, 0, -1, 0, 4, 6, 5, 4, 2, 1, -1, 1, 3, 5, 4, 2, 0, -2, 0, 2, 3, 1, 2, 4, 6, 4, 2, 0, 1, 2, 4, 2];
+  for (let k = 0; k < pitches.length; k++) {
+    const u = .265 + k * .01685 + .0023 * sin(k * .73),
+      side = (15.5 * (pitches[k] - 2) - spineY(u) ) <0 ? -1 : 1,
+      v = (15.5 * (pitches[k] - 2) - spineY(u) ) /bladeWidth(u, side);
+    if (k !== 11 && k !== 25)h.push({u, v, du: (k == 10 || k == 24 ? .0098 : .0050 ) +.0015 * r(), dv: (4.7 + 1.5 * r() ) /bladeWidth(u, side), seed: k, regular: smooth(.24, .67, u)});
+    if ([2, 3, 8, 12, 15, 16, 21, 22, 27, 29, 31, 32].includes(k))h.push({u: u + .0005, v: v + (k % 3 == 0 ? -.16 : .18), du: .0049, dv: .021, seed: k + 45, regular: smooth(.23, .68, u)});
+    if (k == 15 || k == 29)h.push({u, v: v + .30, du: .005, dv: .019, seed: k + 141, regular: .87})
+  }
+  [
+    [.085, -.68, .0095, .053],
+    [.111, -.58, .015, .078],
+    [.136, -.53, .018, .076],
+    [.176, -.39, .011, .038],
+    [.201, -.33, .006, .04],
+    [.227, -.24, .007, .048],
+    [.246, -.19, .005, .027],
+    [.186, -.994, .027, .17],
+    [.152, -.994, .017, .083],
+    [.074, .954, .018, .12],
+    [.355, 1.007, .018, .068],
+    [.46, .976, .006, .035],
+    [.48, .954, .0025, .021]
+  ].forEach(([u, v, du, dv], i) => h.push({u, v, du, dv, seed: i + 94, regular: 0}));
+  h.push({u: .114, v: -.698, du: .0244, dv: .144, seed: 207, regular: 0, lace: true}, {u: .141, v: -.725, du: .0071, dv: .052, seed: 208, regular: 0}, {u: .093, v: -.472, du: .0049, dv: .038, seed: 209, regular: 0});
+  return h
+}
+const bites = makeHoles();
+function holeUV(h, t, scale = 1) {
+  const a = t * TAU,
+    s = h.seed,
+    rr = 1 + (1 - h.regular ) *(.147 * sin(3 * a + s) + .087 * sin(5 * a + .8 * s) + .044 * sin(9 * a + s)) + .023 * sin(13 * a + s) * (1 - .55 * h.regular),
+    p = 1 - .58 * h.regular;
+  return [h.u + h.du * scale * Math.sign(cos(a)) * pow(abs(cos(a)), p) * rr, h.v + h.dv * scale * Math.sign(sin(a)) * pow(abs(sin(a)), p) * rr]
+}
+const tears = [[.296, 1, .20, -.033], [.638, -1, .245, -.042], [.517, 1, .15, -.023], [.083, -1, .14, -.009], [.717, 1, .11, -.020]];
+function tearPath([u, s, reach, skew]) {
+  const top = [], low = [];
+  for (let i = 0; i <= 18; i++) {
+    const t = i / 18,
+      a = u + skew * t + .0014 * sin(t * 19 + u * 5) * sin(PI * t),
+      v = s * (1.024 - reach * t),
+      w = .0021 * pow(1 - t, .62) * (1 + .42 * sin(21 * t));
+    top.push(uvxy(a - w, v));
+    low.push(uvxy(a + w, v))
+  }
+  return top.concat(low.reverse())
+}
+function drawLeafWash(g) {
+  const small = canvas2(700, 414),
+    s = small.getContext('2d'),
+    im = s.createImageData(small.width, small.height),
+    d = im.data;
+  for (let j = 0; j < small.height; j++)for (let i = 0; i < small.width; i++) {
+    const u = i / (small.width - 1),
+      v = (j / (small.height - 1) - .5 ) *BH / halfAtlas,
+      a = abs(v),
+      o = (j * small.width + i ) *4,
+      n = noise(u * 7 + v * .8, v * 3 + .7, 7) - .5,
+      m = noise(u * 20 + v * 3, v * 7 - u * 1.7, 41) - .5,
+      f = noise(u * 63 + v * 4, v * 21, 82) - .5,
+      fine = noise(u * 153, v * 51, 71) - .5,
+      light = sat(.73 + .17 * cos(9 * u + 1.2 * v) - .18 * a + .32 * n + .14 * m + .075 * f),
+      olive = sat(.90 * exp(-pow((u - .68 ) /.20, 2) - pow((v + .60 ) /.59, 2)) + .72 * exp(-pow((u - .18 ) /.19, 2) - pow((v - .73 ) /.52, 2)) + .48 * n + .19 * m - .16),
+      burnt = sat(.41 * exp(-pow((u - .14 ) /.18, 2) - pow((v + .65 ) /.45, 2)) + .25 * exp(-pow((u - .48 ) /.19, 2) - pow((v - .84 ) /.23, 2)) + .50 * smooth(.81, .985, a) * (.68 + .42 * sin(u * 32 + v)) + .34 * n + .24 * m + .14 * f - .13),
+      spot = smooth(.13, .37, -m * .38 - f * .68 - fine * .34 + .16 * burnt),
+      veils = 3.1 * m + 4. * f + 3.3 * fine;
+    const veinSide = v + .055 * sin(9 * u) + .021 * sin(28 * u),
+      tide = n * .52 + m * .24 + f * .09,
+      copper = sat(.86 * exp(-pow((u - .215 ) /.23, 2) - pow((veinSide + .72 ) /.58, 2)) + .66 * exp(-pow((u - .44 ) /.19, 2) - pow((v - .89 ) /.39, 2)) + .24 * exp(-pow((u - .62 ) /.15, 2) - pow((v - .14 ) /.31, 2)) + tide - .13),
+      ochre = sat(.36 + .26 * cos(7.8 * u + 2.9 * v) + .28 * n + .12 * m),
+      cool = sat(olive * 1.12 + .14 * exp(-pow((u - .7 ) /.16, 2) - pow((v + .15 ) /.5, 2)));
+    let c = blend([191, 124, 47], [253, 214, 119], sat(light + .07));
+    c = blend(c, [194, 146, 49], ochre * .17);
+    c = blend(c, [148, 150, 72], cool);
+    c = blend(c, [178, 86, 43], copper * .87);
+    c = blend(c, [117, 64, 40], burnt * .86);
+    c = blend(c, [144, 92, 47], .36 * spot);
+    d[o] = c[0] + veils;
+    d[o + 1] = c[1] + veils;
+    d[o + 2] = c[2] + .74 * veils;
+    d[o + 3] = 255
+  }
+  s.putImageData(im, 0, 0);
+  g.drawImage(small, 0, 0, BW, BH)
+}
+function clipCell(poly, nx, ny, c) {
+  const out = [];
+  if (!poly.length)return out;
+  let A = poly[poly.length - 1], da = A[0] * nx + A[1] * ny - c;
+  for (const B of poly) {
+    const db = B[0] * nx + B[1] * ny - c;
+    if ((da <= 0 ) !=(db <= 0)) {
+      const k = da / (da - db);
+      out.push([mix(A[0], B[0], k), mix(A[1], B[1], k)])
+    }
+    if (db <= 0)out.push(B);
+    A = B;
+    da = db
+  }
+  return out
+}
+function scars(g) {
+  const r = rand(62849),
+    clusters = [
+    [.10, -.63, 31],
+    [.26, .85, 46],
+    [.335, -.94, 37],
+    [.448, .68, 19],
+    [.60, -.60, 27],
+    [.67, .91, 32],
+    [.39, -.28, 14],
+    [.17, -.91, 45],
+    [.71, -.25, 10],
+    [.82, .50, 19],
+    [.25, .25, 7]
+  ];
+  function fleck(u, v, rr, scale, ink) {
+    const a = r() * 6, p = r() * 5, cen = uvxy(u, v);
+    const pts = steps(16, t => {
+      let x = TAU * t, q = rr * (1 + .21 * sin(x * 3 + a) + .16 * sin(x * 5 + p) + .08 * sin(9 * x + a));
+      return [cen[0] + q * cos(x) * scale, cen[1] + q * sin(x)]
+    });
+    patch(g, pts, ink);
+    return pts
+  }
+  for (const[u, v, n]of clusters) {
+    for (let i = 0; i < n; i++) {
+      const q = r() * TAU, d = pow(r(), .8), a = u + cos(q) * .04 * d, b = v + sin(q) * .15 * d, sz = .32 + pow(r(), 3) * 4.8;
+      fleck(a, b, sz * 1.24, 1.23, 'rgba(157,99,39,.26)');
+      fleck(a, b, sz * .80, 1.07, css(111 + r() * 34, 73 + r() * 24, 38, .29 + r() * .32));
+      if (sz > 2.6)fleck(a + .0003, b - .0005, sz * .42, .92, 'rgba(218,174,97,.48)')
+    }
+  }
+  for (let n = 0; n < 2900; n++) {
+    const u = r(), v = r() * 2 - 1, s = v < 0 ? -1 : 1, p = uvxy(u, v), d = .7 + r() * 3.4, l = (.22 + .4 * sin(PI * u) ) *d;
+    stroke(g, [p, [p[0] + l, p[1] + s * d * (.8 + .7 * r())]], n % 4 ? 'rgba(128,93,38,.095)' : 'rgba(255,232,160,.28)', .24 + .58 * r())
+  }
+}
+function majorVeins(g) {
+  const r = rand(3914);
+  for (const s of [-1, 1])for (const a of roots[s].slice(1, -1)) {
+    const pts = steps(74, t => uvxy(veinAt(a, t, s), s * t)), width = t => (2.26 - .91 * a ) *pow(1 - t, .75) + .22;
+    strip(g, pts, t => width(t) * 1.51, 'rgba(118,82,41,.29)', .52, .51);
+    strip(g, pts, width, 'rgba(228,181,99,.84)');
+    strip(g, pts, t => width(t) * .36, 'rgba(255,220,143,.68)', .15, -.25);
+    for (let k = 0; k < 6; k++) {
+      const t0 = r() * .83,
+        seg = steps(6, w => {
+        let t = t0 + w * (.018 + .02 * a);
+        return uvxy(veinAt(a, t, s) - .0003, s * t)
+      });
+      stroke(g, seg, 'rgba(144,100,44,.40)', .47)
+    }
+  }
+  const mid = steps(150, u => uvxy(u, 0)), wid = t => 8 * pow(1 - t, .84) + .6;
+  strip(g, mid, t => wid(t) * 1.3, 'rgba(115,73,28,.42)', 0, 1.25);
+  strip(g, mid, wid, '#c38e48');
+  strip(g, mid, t => wid(t) * .75, '#e8b567', 0, -.35);
+  strip(g, mid, t => wid(t) * .36, 'rgba(255,220,144,.94)', 0, -.72);
+  for (let k = 0; k < 5; k++) {
+    let v = (k - 2 ) *.91;
+    stroke(g, steps(130, u => [u * BW, BH * .5 + v * (1 - u) + .26 * sin(36 * u + 2 * k)]), 'rgba(154,105,50,.32)', .38)
+  }
+  for (let k = 0; k < 108; k++) {
+    const u = r() * .89;
+    stroke(g, [[u * BW, BH / 2 - 2 + 3 * r()], [(u + .0012 + r() * .005 ) *BW, BH / 2 - 1.5 + 2 * r()]], 'rgba(138,89,41,.35)', .44)
+  }
+}
+function leafAtlas(res) {
+  const c = canvas2(Math.round(BW * res), Math.round(BH * res)), g = c.getContext('2d');
+  g.scale(c.width / BW, c.height / BH);
+  drawLeafWash(g);
+  tissue(g);
+  scars(g);
+  majorVeins(g);
+  const r = rand(1007);
+  for (const h of bites) {
+    const boundary = (s = 1) => steps(80, t => uvxy(...holeUV(h, t, s)));
+    patch(g, boundary(1.3), css(143, 90, 42, .21 + .08 * (1 - h.regular)));
+    stroke(g, boundary(1.08), css(130, 77, 38, .73), 1.58 - .78 * h.regular);
+    stroke(g, boundary(1.018), 'rgba(240,197,119,.66)', .70);
+    const cut = steps(38, t => uvxy(...holeUV(h, .05 + .42 * t, 1.016)));
+    stroke(g, cut, 'rgba(255,221,151,.92)', .94);
+    for (let i = 0; i < (h.regular > .7 ? 2 : 8); i++) {
+      const t = r(), p = holeUV(h, t, 1.05), q = holeUV(h, t + .035 + .032 * r(), 1.06);
+      stroke(g, [uvxy(...p), uvxy(...q)], i % 3 ? 'rgba(110,70,39,.67)' : 'rgba(249,221,167,.95)', .53 + r() * .65)
+    }
+  }
+  for (const t of tears)stroke(g, tearPath(t), 'rgba(140,89,43,.65)', 1.6);
+  function outline() {
+    return [...steps(850, u => uvxy(u, edgeV(u, -1))), ...steps(850, t => {
+      let u = 1 - t;
+      return uvxy(u, edgeV(u, 1))
+    })]
+  }
+  stroke(g, outline(), 'rgba(139,88,43,.70)', 1.64);
+  g.globalCompositeOperation = 'destination-in';
+  patch(g, outline(), '#fff');
+  g.globalCompositeOperation = 'destination-out';
+  for (const h of bites)patch(g, steps(85, t => uvxy(...holeUV(h, t))), '#fff');
+  for (const t of tears)patch(g, tearPath(t), '#fff');
+  remains(g);
+  g.globalCompositeOperation = 'source-over';
+  for (const h of bites)if (h.lace)laceWindow(g, h);
+  return surfaceTex(c)
+}
+function addLeaf(sc, res) {
+  const nu=243,nv=126;
+  const mat = material(white, 'leaf', {tex: leafTexture??=leafAtlas(res), cut: true});
+  restGrid??=Array.from({length:nv+1},(_,j)=>Array.from({length:nu+1},(_,i)=>restLeaf(i/nu,(j/nv-.5)*2.055)));
+  const grid=restGrid.map((row,j)=>row.map((p,i)=>bendLamina(i/nu,(j/nv-.5)*2.055,p)));
+  sc.grid(nu,nv,(u,h)=>{
+    const i=Math.round(u*nu),j=Math.round(h*nv),v=(h-.5)*2.055,p=grid[j][i];
+    const du=sub(grid[j][min(nu,i+1)],grid[j][max(0,i-1)]);
+    const dv=sub(grid[min(nv,j+1)][i],grid[max(0,j-1)][i]);
+    const n=unit(cross(du,dv)),back=dot(n,view)<0;
+    return {p,n:back?mul(n,-1):n,tint:back?[242,233,212]:white,uv:[u,.5+v*halfAtlas/BH]};
+  },mat);
+  const start = leaf3(0, 0),
+    curve = t => [start[0] - 109 * (1 - t), start[1] + 16 * sin(PI * t) - 19 * (1 - t), mix(18, start[2], t) + 8 * sin(PI * t)];
+  const stalk = material([188, 128, 64], 'lacquer', {shine: .45});
+  tube(sc, curve, t => 3.25 + 1.7 * t + 2.8 * exp(-pow((t - .02 ) /.07, 2)), stalk, 65, 30, (t, a) => ({tint: blend([143, 79, 44], [224, 162, 87], sat(.61 + .23 * sin(7 * a + t) + .11 * cos(13 * a))) }));
+  ellipsoid(sc, curve(.004), [4.2, 5.0, 4.8], material([144, 95, 58]), null, 24, 12);
+}
+
+/* Within each bay, cross veins fork into irregular areoles. Fine veins have
+   their own pigment and break up naturally in the most translucent tissue. */
+function tissue(g) {
+  const r = rand(811405);
+  for (const side of [-1, 1]) {
+    const R = roots[side];
+    for (let k = 0; k < R.length - 1; k++) {
+      const lo = R[k],
+        hi = R[k + 1],
+        a = (lo + hi ) *.5,
+        m = bladeWidth(a, side),
+        bands = max(3, Math.round(m / 24)),
+        nx = max(5, Math.round((hi - lo ) *BW / 5.2));
+      const levels = [0];
+      for (let i = 1; i < bands; i++)levels.push((i + (r() - .5 ) *.64 ) /bands);
+      levels.push(1);
+      const orient = (k % 3 === 0 ? -1 : 1 ) *(side > 0 ? 1 : -1), ph = r() * TAU;
+      const level = (i, s) => {
+        const v = levels[i], c = sin(PI * v);
+        return v + c * ((s - .5 ) *(.050 * orient + .040 * sin(.85 * i + ph)) + .035 * sin(PI * s) * sin(i * 1.3 + ph) + .0065 * sin(PI * s * 3 + i + ph))
+      };
+      function position(s, t) {
+        const w = sat(s + .091 * sin(PI * s) * (noise(s * 3.4 + k * 1.4, t * 13.2, 791 + side) - .5));
+        return uvxy(mix(veinAt(lo, t, side), veinAt(hi, t, side), w), side * t)
+      }
+      for (let row = 0; row < bands; row++) {
+        const ny = max(2, Math.round((levels[row + 1] - levels[row] ) *m / (6.5 + .7 * r()))), sites = [];
+        for (let j = 0; j < ny; j++)for (let i = 0; i < nx; i++)sites.push([i + .5 + (r() - .5 ) *.96, j + .5 + (r() - .5 ) *.95]);
+        const tx = ([i, j]) => {
+          const s = i / nx, t = mix(level(row, s), level(row + 1, s), j / ny);
+          return position(s, t)
+        };
+        for (let j = 0; j < ny; j++)for (let i = 0; i < nx; i++) {
+          const [aa, bb] = sites[j * nx + i];
+          let p = [[0, 0], [nx, 0], [nx, ny], [0, ny]];
+          for (let jj = max(0, j - 2); jj <= min(ny - 1, j + 2); jj++)for (let ii = max(0, i - 2); ii <= min(nx - 1, i + 2); ii++) {
+            if (i === ii && j === jj)continue;
+            const[x, y] = sites[jj * nx + ii];
+            p = clipCell(p, x - aa, y - bb, (x * x + y * y - aa * aa - bb * bb ) *.5)
+          }
+          if (p.length < 3)continue;
+          const dice = r(), mapped = [];
+          for (let n = 0; n < p.length; n++) {
+            const A = p[n], B = p[(n + 1 ) %p.length];
+            mapped.push(tx(A), tx([(A[0] + B[0] ) *.5, (A[1] + B[1] ) *.5]))
+          }
+          const softness = noise(a * 17 + i * .17, row * .33 + j * .13, 834), strength = .10 + .19 * softness;
+          if (dice < .42)patch(g, mapped, dice < .23 ? css(97, 73, 39, .029 + .025 * r()) : css(255, 230, 160, .045 + .065 * r()));
+          g.beginPath();
+          addLine(g, mapped, true);
+          g.lineJoin = 'round';
+          g.lineWidth = .22 + .13 * r();
+          g.strokeStyle = css(103 + 18 * r(), 83 + 9 * r(), 43, strength);
+          g.stroke();
+          if (dice > .31) {
+            const n = 2 * floor(r() * p.length);
+            stroke(g, [mapped[n], mapped[(n + 1 ) %mapped.length], mapped[(n + 2 ) %mapped.length]], 'rgba(255,225,145,.36)', .36)
+          }
+          if (dice > .56) {
+            const n = floor(r() * p.length),
+              C = tx([aa, bb]),
+              A = tx(p[n]),
+              mid = [mix(A[0], C[0], .56) - .36, mix(A[1], C[1], .56) + .22];
+            stroke(g, [A, mid, C], css(137, 106, 53, .19 + .14 * r()), .26);
+            if (dice > .87) {
+              const B = tx(p[(n + 2 ) %p.length]);
+              stroke(g, [mid, [mix(mid[0], B[0], .65), mix(mid[1], B[1], .65)]], 'rgba(154,123,60,.24)', .24)
+            }
+          }
+        }
+        if (row) {
+          const pts = steps(22, s => position(s, level(row, s))), width = t => .25 + .66 * pow(1 - t, .76);
+          strip(g, pts, width, css(132, 89, 43, .26 + .12 * r()));
+          strip(g, pts, t => width(t) * .61, 'rgba(249,210,124,.56)', -.08, -.17)
+        }
+      }
+      /* A smaller fork leaves each rib before the margin. */
+      if (k > 0 && k < R.length - 2) {
+        for (let b = 0; b < 2; b++) {
+          const t0 = .39 + .22 * b + .08 * r(),
+            span = .19 + .13 * r(),
+            reach = .29 + .18 * r(),
+            pts = steps(37, t => position(reach * pow(t, 1.18), min(.994, t0 + span * t + .014 * sin(PI * t))));
+          strip(g, pts, t => 1.18 * pow(1 - t, .77) + .13, 'rgba(140,98,47,.44)');
+          strip(g, pts, t => .79 * pow(1 - t, .8) + .10, 'rgba(248,212,134,.71)', .09, -.22)
+        }
+      }
+    }
+  }
+}
+function remains(g) {
+  const r = rand(1807);
+  g.save();
+  g.globalCompositeOperation = 'source-over';
+  for (const h of bites.filter(q => q.seed >= 94 && q.seed < 103 && q.du > .008 && abs(q.v) + q.dv < .96)) {
+    const rim = steps(100, t => uvxy(...holeUV(h, t)));
+    g.save();
+    g.beginPath();
+    addLine(g, rim, true);
+    g.clip();
+    const cx = h.u * BW, cy = BH * .5 + h.v * halfAtlas, dx = h.du * BW, dy = h.dv * halfAtlas, nn = h.seed === 96 ? 3 : 2;
+    for (let k = 0; k < nn; k++) {
+      const x = cx + (.19 + .71 * r() ) *dx, dir = r() > .5 ? 1 : -1, ay = cy - dy * 1.36, by = cy + (k === 0 ? 1.35 : .08 ) *dy;
+      const pts = steps(18, t => [x - dir * dx * (.03 + .34 * t + .11 * sin(t * PI)) + sin(t * 5 + h.seed) * .42, mix(ay, by, t)]);
+      strip(g, pts, t => .21 + .46 * (1 - t), 'rgba(221,182,112,.95)');
+      if (k === 0) {
+        const A = pts[10];
+        stroke(g, [A, [A[0] - dx * .25, A[1] + dy * .16], [A[0] - dx * .34, A[1] + dy * .29]], 'rgba(198,145,76,.85)', .47)
+      }
+    }
+    g.restore()
+  }
+  g.restore()
+}
+
+function laceWindow(g, h) {
+  const ctr = uvxy(h.u, h.v),
+    rx = BW * h.du,
+    ry = halfAtlas * h.dv,
+    P = (x, y) => [ctr[0] + rx * x, ctr[1] + ry * y],
+    r = rand(7605),
+    main = t => P(mix(-1.28, 1.30, t), -.32 + .68 * t + .10 * sin(PI * t));
+  g.save();
+  g.beginPath();
+  addLine(g, steps(110, t => uvxy(...holeUV(h, t))), true);
+  g.clip();
+  /* At either lip the epidermis survives as thin, curled slips. */
+  patch(g, [P(-1.3, -1.2), P(-.10, -1.18), P(-.24, -.82), P(-.51, -.67), P(-.79, -.7), P(-.72, -.45), P(-1.28, -.25)], 'rgba(191,145,83,.68)');
+  patch(g, [P(.57, .57), P(.91, .47), P(.97, .24), P(1.22, .41), P(1.26, 1.22), P(.45, 1.22)], 'rgba(202,159,89,.73)');
+  const fiber = (pts, wid) => {
+    strip(g, pts, t => wid * (1 - .55 * t), '#b78644');
+    strip(g, pts, t => wid * .52 * (1 - .48 * t), '#e9c586', -.05, -.12)
+  };
+  fiber(steps(37, main), 1.16);
+  for (const s of [-1, 1]) {
+    const arr = [];
+    for (let i = 0; i < 5; i++) {
+      const t = (i + .45 + (s > 0 ? .16 : 0) ) /5,
+        A = main(t),
+        dx = rx * (.16 + .19 * r()),
+        dy = s * ry * (.87 + .31 * r()),
+        f = q => [A[0] + dx * (.51 * q + .49 * q * q) + .55 * sin(PI * q), A[1] + dy * q + .64 * sin(PI * q)];
+      arr.push(f);
+      let end = (i === 2 && s > 0 ) ?.71 : 1.17;
+      fiber(steps(17, k => f(k * end)), .46 + .31 * r());
+      const B = f(.50);
+      stroke(g, [B, [B[0] + dx * .52, B[1] + dy * .125], [B[0] + dx * .80, B[1] + dy * .34]], 'rgba(226,184,112,.90)', .39)
+    }
+    for (let j = 0; j < arr.length - 1; j++) {
+      if (j % 3 === 1 && s > 0)continue;
+      for (let z = 0; z < 2; z++) {
+        const k = .34 + .38 * z + .09 * r(), A = arr[j](k), B = arr[j + 1](k + .08 * (r() - .5));
+        stroke(g, [A, [mix(A[0], B[0], .57), mix(A[1], B[1], .57) + s * .7], B], 'rgba(217,168,94,.86)', .34 + .18 * r())
+      }
+    }
+  }
+  g.restore()
+}
+
+function polishedCurve(poly, radius) {
+  const pts = [];
+  for (let i = 0; i < poly.length; i++) {
+    const A = poly[(i + poly.length - 1 ) %poly.length],
+      B = poly[i],
+      C = poly[(i + 1 ) %poly.length],
+      l0 = hypot(A[0] - B[0], A[1] - B[1]),
+      l1 = hypot(C[0] - B[0], C[1] - B[1]),
+      d = min(radius, l0 * .36, l1 * .36),
+      P = [mix(B[0], A[0], d / l0), mix(B[1], A[1], d / l0)],
+      Q = [mix(B[0], C[0], d / l1), mix(B[1], C[1], d / l1)];
+    for (let j = 0; j <= 4; j++) {
+      const t = j / 4, s = 1 - t;
+      pts.push([s * s * P[0] + 2 * s * t * B[0] + t * t * Q[0], s * s * P[1] + 2 * s * t * B[1] + t * t * Q[1]])
+    }
+  }
+  return pts
+}
+function scribedRing(sc, x, y, z, r, width, mat, start = 0, length = TAU) {
+  const nn = max(8, Math.ceil(65 * length / TAU));
+  for (let i = 0; i < nn; i++) {
+    const a = start + length * i / nn, b = start + length * (i + 1) / nn, p = (q, s) => [x + s * cos(q), y, z + s * sin(q)];
+    sc.face([p(a, r - width / 2), p(b, r - width / 2), p(b, r + width / 2), p(a, r + width / 2)], mat, [0, 1, 0])
+  }
+}
+function handwork(sc) {
+  const mark = material([101, 78, 53], 'metal', {shine: .40}),
+    edge = material([199, 171, 112], 'metal', {shine: .80}),
+    r = rand(34518);
+  for (const[x, y, z, rad, travel]of [[959,152.25,109,44.3,handleAngle],[887,151.15,114,29,drumAngle]]) {
+    for (const q of [.665, .70, .749])scribedRing(sc, x, y + .10, z, rad * q, q === .7 ? .40 : .25, q === .7 ? mark : edge, travel+.20*r(), TAU*.89);
+    for (let i = 0; i < 16; i++) {
+      const a = travel+r()*TAU, rr = rad * (.68 + .08 * r());
+      scribedRing(sc, x, y + .12, z, rr, .19, edge, a, .04 + .11 * r())
+    }
+  }
+  const front = material([139, 112, 78], 'metal', {shine: .55});
+  for (const x of [846, 1020, 1054, 1144]) {
+    const len = 6.0 + 7.1 * r(), z = 78 + r() * 11, y = 141.78, ang = (r() - .55 ) *.34;
+    sc.face([[x, y, z], [x + len, y, z + ang * len], [x + len - .17, y, z + ang * len + .32], [x - .04, y, z + .22]], front, [0, 1, 0])
+  }
+}
+
+/* Only the raised ends of these rollers are bright. The dark middle carries
+   crossed tool marks where the leaf has worn a path in the oxidised steel. */
+function makeRollerSurface() {
+  const c = canvas2(810, 386), g = c.getContext('2d'), im = g.createImageData(c.width, c.height), D = im.data;
+  for (let j = 0; j < c.height; j++)for (let i = 0; i < c.width; i++) {
+    const x = i / c.width,
+      y = j / c.height,
+      k = 4 * (j * c.width + i),
+      b = noise(x * 19, y * 4, 44),
+      n = noise(x * 91, y * 8, 37),
+      angle = y * TAU,
+      patchy = sat(.60 * b + .74 * n - .52),
+      wear = sat(.68 + .27 * cos(TAU * x * 2) + .11 * sin(5.0 * angle + .7)),
+      fine = 3 * sin(2.7 * i + .14 * sin(angle)) + .8 * (hash(i, j) - .5),
+      band = exp(-pow((x - .122 ) /.051, 2)) + exp(-pow((x - .873 ) /.054, 2)),
+      cut = band * 1.5 * (sin(i * 1.38 + j * .41) + cos(i * 1.21 - j * .42));
+    D[k] = 224 + 16 * wear - 41 * patchy + 4 * b + fine + cut;
+    D[k + 1] = 232 + 13 * wear - 41 * patchy + fine + cut;
+    D[k + 2] = 228 + 12 * wear - 44 * patchy + fine + cut;
+    D[k + 3] = 255
+  }
+  g.putImageData(im, 0, 0);
+  const rr = rand(9970);
+  for (let k = 0; k < 190; k++) {
+    const x = rr() * c.width, y = rr() * c.height, dy = 1 + pow(rr(), 3) * 49, dx = (rr() - .5 ) *8;
+    stroke(g, [[x, y], [x + dx * .52, y + dy * .42], [x + dx, y + dy]], k % 5 ? 'rgba(79,80,69,.22)' : 'rgba(255,251,224,.54)', .35 + rr() * .75)
+  }
+  // Taper the last patina rows back into the first across the cylinder seam.
+  const tex=surfaceTex(c),d=tex.data,rows=10,width=tex.w*4;
+  for(let y=0;y<rows;y++)for(let x=0;x<width;x++){
+    const j=(tex.h-1-y)*width+x;
+    d[j]=mix(d[x],d[j],smooth(0,rows-1,y));
+  }
+  return tex;
+}
+function rollerSkin(sc) {
+  const mat=material([103,118,119],'metal',{shine:.69,tex:rollerSurface??=makeRollerSurface()});
+  sc.grid(34,105,(u,v)=>{
+    const a=v*TAU+drumAngle,r=23.66;
+    return {p: [887 + r * cos(a), mix(-124.95, 116.95, u), 114 + r * sin(a)], n: [cos(a), 0, sin(a)], uv: [u, v]}
+  }, mat)
+}
+function baseNicks(sc) {
+  const chip = material([150, 99, 66], 'lacquer', {shine: .25}), cut = material([104, 66, 47]);
+  const r = rand(967);
+  for (const x0 of [829, 896, 993, 1064, 1145, 1202]) {
+    for (let j = 0; j < 3; j++) {
+      const x = x0 + 8 * r(), z = 37 + 5 * r(), y = 180.9 + r() * .18, l = 1.4 + 3.9 * r(), d = .35 + r() * .6;
+      sc.face([[x, y, z], [x + .45 * l, y, z + d], [x + l, y, z + d * .4], [x + .28 * l, y, z - .32]], j % 3 ? cut : chip, [0, 1, 0])
+    }
+  }
+}
+
+/* Clockwork. The reeds, their free tips, star wheels and shaft are separate
+   solids. The two bearing plates leave the underside of the leaf visible. */
+const bronze = material([175, 130, 70], 'metal', {shine: .85}),
+  lightBrass = material([199, 159, 90], 'metal', {shine: 1.06}),
+  darkBrass = material([120, 93, 60], 'metal', {shine: .73}),
+  steel = material([147, 160, 157], 'steel', {shine: 1.02}),
+  brightSteel = material([180, 188, 180], 'steel', {shine: 1.13}),
+  steelBlue = material([91, 107, 110], 'steel', {shine: .94}),
+  gunmetal = material([72, 83, 83], 'metal', {shine: .78}),
+  iron = material([52, 62, 60], 'metal', {shine: .62}),
+  sable = material([38, 38, 37]),
+  rubber = material([43, 44, 40], 'lacquer', {shine: .18});
+function woodTexture() {
+  const w = 1050, h = 725, c = canvas2(w, h), g = c.getContext('2d'), im = g.createImageData(w, h), d = im.data;
+  for (let j = 0; j < h; j++)for (let i = 0; i < w; i++) {
+    const x = i / w,
+      y = j / h,
+      o = (j * w + i ) *4,
+      n = noise(x * 3, y * 9, 871),
+      m = noise(x * 9, y * 44, 386),
+      knot = exp(-pow((x - .69 ) /.25, 2) - pow((y - .78 ) /.093, 2)),
+      grain = y * 26 + .58 * sin(x * 7 + y * 8) + 1.16 * n + .57 * knot + .14 * m;
+    const ring = pow(.5 + .5 * sin(grain * TAU), 5),
+      vess = pow(noise(x * 82 + 3 * n, grain * 14, 67), 4),
+      r = noise(x * 16, y * 81, 56),
+      v = 9 * (n - .5) + 8 * (m - .5) + 6 * (r - .5) - 14 * ring - 38 * vess + 5 * knot;
+    const edge = min(y, 1 - y, x, 1 - x), worn = (1 - smooth(.003, .04, edge) ) *(9 + 4 * sin(94 * x + 13 * y));
+    d[o] = 98 + v + worn;
+    d[o + 1] = 62 + .81 * v + .78 * worn;
+    d[o + 2] = 49 + .65 * v + .45 * worn;
+    d[o + 3] = 255
+  }
+  g.putImageData(im, 0, 0);
+  const r = rand(7454);
+  for (let k = 0; k < 500; k++) {
+    const x = r() * w, y = r() * h, l = 3 + pow(r(), 2) * 67;
+    stroke(g, [[x, y], [x + l * .43, y + .45 * sin(x * .04)], [x + l, y + 1.5 * sin(x * .021)]], k % 5 ? 'rgba(41,28,25,.21)' : 'rgba(227,171,115,.26)', .32 + r() * .75)
+  }
+  return surfaceTex(c)
+}
+function agedMetalTexture(type) {
+  const w = 600,
+    h = 216,
+    c = canvas2(w, h),
+    g = c.getContext('2d'),
+    im = g.createImageData(w, h),
+    d = im.data,
+    steelType = type === 'steel';
+  for (let j = 0; j < h; j++)for (let i = 0; i < w; i++) {
+    const x = i / w,
+      y = j / h,
+      o = (j * w + i ) *4,
+      co = noise(x * 4, y * 3, 134),
+      m = noise(x * 17 + co, y * 8, 442),
+      fine = noise(x * 53, y * 24, 381),
+      micro = hash(i, j, 39) - .5,
+      pit = smooth(.58, .79, .4 * m + .28 * co + .32 * fine),
+      v = 1 - .085 * co - .10 * m - .12 * pit - .04 * fine + .018 * micro;
+    d[o] = 255 * v - (steelType ? 1 : 22 ) *pit;
+    d[o + 1] = 255 * v - (steelType ? 0 : 9 ) *pit;
+    d[o + 2] = 255 * v + (steelType ? 1 : 13 ) *pit;
+    d[o + 3] = 255
+  }
+  g.putImageData(im, 0, 0);
+  const r = rand(841 + (steelType ? 1 : 0));
+  for (let n = 0; n < 650; n++) {
+    const x = r() * w,
+      y = r() * h,
+      l = 1 + pow(r(), 3) * (steelType ? 160 : 67),
+      ang = steelType ? .025 * (r() - .5) : (r() - .42 ) *1.22,
+      dx = l * cos(ang),
+      dy = l * sin(ang);
+    stroke(g, [[x, y], [x + dx * .54, y + dy * .57], [x + dx, y + dy]], n % 4 ? 'rgba(61,58,45,.18)' : 'rgba(255,254,227,.53)', .32 + r() * .78)
+  }
+  for (let n = 0; n < 65; n++) {
+    const x = r() * w, y = r() * h, rad = .5 + pow(r(), 2) * 3.2;
+    g.beginPath();
+    g.ellipse(x, y, rad, rad * .63, r() * PI, 0, TAU);
+    g.fillStyle = 'rgba(57,61,48,.22)';
+    g.fill()
+  }
+  return surfaceTex(c)
+}
+function roundXY(x0, x1, y0, y1, r) {
+  const centers = [[x1 - r, y1 - r, 0], [x0 + r, y1 - r, PI / 2], [x0 + r, y0 + r, PI], [x1 - r, y0 + r, 3 * PI / 2]], q = [];
+  for (const[x, y, a]of centers)for (let i = 0; i <= 6; i++) {
+    q.push([x + r * cos(a + i * PI / 12), y + r * sin(a + i * PI / 12)])
+  }
+  return q
+}
+function walnutBase(sc, wood) {
+  const top = material(white, 'lacquer', {tex: wood, shine: .55}),
+    edgeWood = material([117, 73, 50], 'lacquer', {shine: .65}),
+    darker = material([63, 45, 39], 'lacquer', {shine: .65});
+  const x0 = 787,
+    x1 = 1243,
+    y0 = -191,
+    y1 = 181,
+    prof = [[0, 14, 12], [2, 10, 14], [8, 6, 17], [12, 4.5, 19], [15, 5.1, 18], [17, 8.2, 16], [20, 7.8, 16], [24, 2.9, 20], [28, 1.3, 21], [39, 0, 22], [44, 1.7, 22], [49, 6.6, 18], [50, 8.3, 17]];
+  let prev;
+  for (let k = 0; k < prof.length; k++) {
+    const [z, inset, rad] = prof[k],
+      ring = roundXY(x0 + inset, x1 - inset, y0 + inset, y1 - inset, rad).map(([x, y]) => [x, y, z + 4]);
+    if (prev) {
+      for (let i = 0; i < ring.length; i++) {
+        const j = (i + 1 ) %ring.length,
+          A = prev[i],
+          B = prev[j],
+          C = ring[j],
+          D = ring[i],
+          normal = unit(cross(sub(B, A), sub(D, A)));
+        const m = (k == 7 || k == 11 ) ?edgeWood : (k == 5 || k == 8 ) ?darker : top;
+        const tx = p => [(p[0] - x0 + (p[1] - y0 ) *.57 ) /700, sat(.48 + p[2] * .007 + .09 * (p[1] - y0) / (y1 - y0))];
+        sc.face([A, B, C, D], m, normal, [tx(A), tx(B), tx(C), tx(D)], .82 + .16 * smooth(.8, .99, abs(normal[0]) + abs(normal[1])))
+      }
+    }
+    prev = ring
+  }
+  const center = sc.point([(x0 + x1 ) /2, (y0 + y1 ) /2, 54], [0, 0, 1], top, [.5, .5]);
+  for (let i = 0; i < prev.length; i++) {
+    const a = prev[i],
+      b = prev[(i + 1 ) %prev.length],
+      make = p => sc.point(p, [0, 0, 1], top, [(p[0] - x0 ) /(x1 - x0), (p[1] - y0 ) /(y1 - y0)]);
+    sc.tri(center, make(a), make(b), top)
+  }
+}
+function roundedSolid(sc, x0, x1, y0, y1, z0, z1, rad, bevel, mat) {
+  const rings = [[z0, bevel * .65], [z0 + bevel, 0], [z1 - bevel, 0], [z1, bevel]].map(([z, off]) => roundXY(x0 + off, x1 - off, y0 + off, y1 - off, max(1, rad - off)).map(p => [...p, z]));
+  for (let k = 1; k < rings.length; k++) {
+    const p = rings[k - 1], q = rings[k];
+    for (let i = 0; i < p.length; i++) {
+      let j = (i + 1 ) %q.length;
+      sc.face([p[i], p[j], q[j], q[i]], mat)
+    }
+  }
+  const ring = rings[rings.length - 1],
+    center = [(x0 + x1 ) /2, (y0 + y1 ) /2, z1],
+    uv = p => [(p[0] - x0 ) /(x1 - x0), (p[1] - y0 ) /(y1 - y0)];
+  for (let i = 0; i < ring.length; i++) {
+    const a = ring[i], b = ring[(i + 1 ) %ring.length];
+    sc.face([center, a, b], mat, [0, 0, 1], [uv(center), uv(a), uv(b)])
+  }
+}
+function triangulate(poly) {
+  let ids = Array.from({length: poly.length}, (_, i) => i), out = [];
+  const area = poly.reduce((s, a, i) => {
+    const b = poly[(i + 1 ) %poly.length];
+    return s + a[0] * b[1] - a[1] * b[0]
+  }, 0),
+    sgn = Math.sign(area),
+    cr = (a, b, c) => (b[0] - a[0] ) *(c[1] - a[1]) - (b[1] - a[1] ) *(c[0] - a[0]);
+  let cycles = 0;
+  while (ids.length > 2 && cycles++ < 5000) {
+    let progress = false;
+    for (let j = 0; j < ids.length; j++) {
+      const prev = ids[(j + ids.length - 1 ) %ids.length],
+        i = ids[j],
+        next = ids[(j + 1 ) %ids.length],
+        a = poly[prev],
+        b = poly[i],
+        c = poly[next];
+      if (sgn * cr(a, b, c) < .0001)continue;
+      if (ids.some(k => k !== prev && k !== i && k !== next && sgn * cr(a, b, poly[k]) >= -.0001 && sgn * cr(b, c, poly[k]) >= -.0001 && sgn * cr(c, a, poly[k]) >= -.0001))continue;
+      out.push([prev, i, next]);
+      ids.splice(j, 1);
+      progress = true;
+      break
+    }
+    if (!progress)break
+  }
+  return out
+}
+function bearingPlate(sc, y, thick, plateMat) {
+  const coarse = [
+    [822, 67],
+    [1174, 67],
+    [1177, 71],
+    [1177, 92],
+    [1171, 97],
+    [1140, 100],
+    [1128, 110],
+    [1115, 112],
+    [1094, 110],
+    [1082, 103],
+    [1000, 101],
+    [990, 105],
+    [982, 122],
+    [977, 132],
+    [969, 138],
+    [958, 140],
+    [947, 136],
+    [940, 128],
+    [935, 114],
+    [929, 106],
+    [924, 103],
+    [917, 104],
+    [911, 110],
+    [905, 127],
+    [899, 138],
+    [889, 144],
+    [879, 142],
+    [870, 136],
+    [864, 126],
+    [859, 111],
+    [853, 104],
+    [837, 100],
+    [823, 94],
+    [818, 83],
+    [818, 72]
+  ];
+  const p = polishedCurve(coarse, 3.6),
+    n = p.length,
+    lo = p.map(([x, z]) => [x, y, z]),
+    hi = p.map(([x, z]) => [x, y + thick, z]),
+    uv = i => [(p[i][0] - 817 ) /361, (p[i][1] - 66 ) /80];
+  for (const ids of triangulate(p)) {
+    sc.face(ids.map(i => hi[i]), plateMat, [0, 1, 0], ids.map(uv));
+    sc.face(ids.map(i => lo[i]), darkBrass, [0, -1, 0])
+  }
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1 ) %n, dx = p[j][0] - p[i][0], dz = p[j][1] - p[i][1];
+    sc.face([lo[i], lo[j], hi[j], hi[i]], lightBrass, unit([dz, 0, -dx]))
+  }
+  /* Punched, then filed by hand: a narrow bevel along the upper lip. */
+  const rim = material([195, 157, 99], 'metal', {shine: .86});
+  for (let i = 0; i < n - 1; i++) {
+    const a = hi[i], b = hi[i + 1], p0 = [a[0], a[1] + .03, a[2] - .92], p1 = [b[0], b[1] + .03, b[2] - .92];
+    sc.face([a, b, p1, p0], rim, unit([.04, .83, .56]))
+  }
+}
+function gear(sc, x, y, z, rad, n, th, phase, mat, inner, spokes) {
+  const radii = [.79, .79, .90, 1, 1, .90, .79], angles = [0, .17, .26, .34, .62, .70, .83], outer = [];
+  for (let i = 0; i < n; i++)for (let k = 0; k < radii.length; k++) {
+    const a = phase + (i + angles[k] ) *TAU / n;
+    outer.push([a, rad * radii[k]])
+  }
+  const p = (a, r, yy) => [x + r * cos(a), yy, z + r * sin(a)],
+    sideMat = material(mat.color, 'metal', {shine: (mat.shine || 1 ) *.8});
+  for (let i = 0; i < outer.length; i++) {
+    const j = (i + 1 ) %outer.length,
+      [a, r] = outer[i],
+      [b, rr] = outer[j],
+      q0 = p(a, r, y),
+      q1 = p(b, rr, y),
+      e0 = p(a, r, y + th),
+      e1 = p(b, rr, y + th),
+      k0 = p(a, inner, y),
+      k1 = p(b, inner, y),
+      m0 = p(a, inner, y + th),
+      m1 = p(b, inner, y + th);
+    const nx = q1[2] - q0[2], nz = q0[0] - q1[0];
+    sc.face([q0, q1, e1, e0], (r > rad * .95 && rr > rad * .95 ) ?lightBrass : sideMat, unit([nx, 0, nz]));
+    sc.face([e0, e1, m1, m0], mat, [0, 1, 0]);
+    sc.face([q0, q1, k1, k0], mat, [0, -1, 0]);
+    if (inner > 2 && spokes)sc.face([m0, m1, k1, k0], sideMat, unit([-cos(a), 0, -sin(a)]))
+  }
+  if (spokes) {
+    for (let j = 0; j < spokes; j++) {
+      const a = phase + j * TAU / spokes,
+        w = .12,
+        pts = [p(a - w * 1.9, rad * .18, y + th - .3), p(a + w * 1.9, rad * .18, y + th - .3), p(a + w, inner + 1, y + th - .3), p(a - w, inner + 1, y + th - .3)];
+      sc.face(pts, mat, [0, 1, 0]);
+      for (let i = 0; i < 4; i++) {
+        const q = pts[i], b = pts[(i + 1 ) %4];
+        sc.face([q, b, [b[0], y + .7, b[2]], [q[0], y + .7, q[2]]], sideMat)
+      }
+    }
+    turned(sc, [x, y, z], [0, 1, 0], [[0, 0], [0, rad * .27], [th + .9, rad * .27], [th + .9, 0]], mat, 42)
+  }
+}
+function screw(sc, p, axis, r, angle = 0, mat = steel) {
+  const ni = unit(axis),
+    a = unit(cross(ni, abs(ni[2]) > .8 ? [0, 1, 0] : [0, 0, 1])),
+    b = unit(cross(ni, a)),
+    u = plus(mul(a, cos(angle)), mul(b, sin(angle))),
+    v = plus(mul(a, -sin(angle)), mul(b, cos(angle)));
+  turned(sc, p, axis, [[0, 0], [0, r * 1.13], [.6, r * 1.14], [1.05, r * 1.02], [1.3, r * .97], [2, r * .90], [2.8, r * .75], [2.9, 0]], mat, 40);
+  const point = (x, y, z) => plus(p, plus(mul(ni, z), plus(mul(u, x), mul(v, y))));
+  const wid = max(.65, r * .205), len = r * .73;
+  sc.face([point(-len, -wid * .50, 2.94), point(len, -wid * .50, 2.94), point(len, wid * .55, 2.94), point(-len, wid * .55, 2.94)], sable, ni);
+  sc.face([point(-len, wid * .56, 2.95), point(len, wid * .56, 2.95), point(len, wid * .80, 2.95), point(-len, wid * .80, 2.95)], brightSteel, ni)
+}
+function feedDrum(sc) {
+  const p = [887, 0, 114], axis = [0, 1, 0];
+  turned(sc, p, axis, [[-153, 0], [-153, 7], [-142, 7], [-142, 20], [-139, 24], [-133, 25], [-129, 24], [-125, 23.5], [117, 23.5], [120, 24.4], [126, 25.1], [130, 22], [130, 9], [146, 9], [146, 0]], gunmetal, 108, {band: (j, m) => [5, 6, 9, 10, 11].includes(j) ? bronze : m});
+  rollerSkin(sc);
+  for (const y of [-116, -111, -77, 25, 91, 107, 112])turned(sc, p, axis, [[y - .5, 23.0], [y - .5, 23.72], [y + .48, 23.72], [y + .48, 22.9]], steelBlue, 78);
+  for (const y of [-131, 123])turned(sc, p, axis, [[y - 1, 24.0], [y - 1, 25.4], [y + 1, 25.4], [y + 1, 24.0]], lightBrass, 80)
+}
+function reed(sc, i, reedsMat, polished) {
+  const n = 19, y = -124 + i * 13.15, end = 948 + 28 * pow(i / (n - 1), 1.6) + 3.0 * sin(i * 1.27), root = 1126;
+  const count=16, bend=reedFlex[i];
+  const height=t=>119.5-4*t*t+3.2*sin(PI*t)-3.1*smooth(.84,1,t)+bend*t*t*t;
+  for (let j = 0; j < count; j++) {
+    const t0 = j / count,
+      t1 = (j + 1 ) /count,
+      center = t => [mix(root,end,t),y,height(t)],
+      wide = t => 4.82 - .86 * t,
+      edge = (t, s, h = 0) => {
+      const q = center(t);
+      return [q[0], q[1] + s * wide(t), q[2] + h]
+    },
+      A = edge(t0, -1),
+      B = edge(t1, -1),
+      C = edge(t1, 1),
+      D = edge(t0, 1),
+      L = (t) => [center(t)[0], center(t)[1] + wide(t) - 1.23, center(t)[2]];
+    const nn = unit(cross(sub(A, B), sub(D, A)));
+    const uv = [[t0, .04 + .04 * i], [t1, .04 + .04 * i], [t1, .061 + .04 * i], [t0, .061 + .04 * i]];
+    const stain = t => {
+      const temper = exp(-pow((t - (.69 + .12 * sin(i * .77)) ) /.13, 2)) * (.24 + .32 * hash(i, 2, 449)),
+        c = blend([173, 186, 181], [119, 133, 151], temper);
+      return blend(c, [167, 148, 113], .39 * exp(-pow((t - .85 - .035 * sin(i) ) /.035, 2)))
+    };
+    const norm = t => {
+      const dz=(height(t+.0005)-height(t-.0005))/.001;
+      return unit([-dz / (end - root), .013 * (hash(i, 62, 713) - .5), 1])
+    };
+    const tone = .81 + .18 * hash(i, 8, 134),
+      verts = [A, B, L(t1), L(t0)].map((p, k) => {
+      const t = k === 0 || k === 3 ? t0 : t1;
+      return sc.point(p, norm(t), reedsMat, uv[k], tone, stain(t))
+    });
+    sc.tri(verts[0], verts[1], verts[2], reedsMat);
+    sc.tri(verts[0], verts[2], verts[3], reedsMat);
+    const bevel=unit(plus(norm((t0+t1)*.5),[.0,.48,-.12]));
+    sc.face([L(t0), L(t1), edge(t1, 1, -.72), edge(t0, 1, -.72)], polished, bevel);
+    sc.face([A, B, edge(t1, -1, -2.1), edge(t0, -1, -2.1)], steelBlue, [0, -1, 0]);
+    sc.face([edge(t0, 1, -.72), edge(t1, 1, -.72), edge(t1, 1, -2.1), edge(t0, 1, -2.1)], steelBlue, [0, 1, 0]);
+    if (j === count - 1)sc.face([B, C, edge(t1, 1, -2.2), edge(t1, -1, -2.2)], polished, [-1, 0, 0])
+  }
+}
+function crank(sc) {
+  const c = [959, 0, 109], ax = [0, 1, 0];
+  turned(sc, c, ax, [[147, 0], [147, 13], [153, 13], [155, 10.7], [160, 10.7], [161, 8.2], [177, 7.1], [181, 5.7], [181, 0]], steel, 64);
+  const cp = [
+    [959, 166, 109],
+    [959, 190, 109],
+    [959, 215, 109],
+    [961, 230, 107],
+    [972, 237, 104],
+    [1002, 237, 94],
+    [1057, 237, 73],
+    [1080, 237, 65],
+    [1087, 240, 63],
+    [1091, 251, 62],
+    [1091, 274, 62],
+    [1091, 364, 62]
+  ],
+    f = t => swingHandle(catmull(cp, t));
+  tube(sc, f, t => 4.7 + .48 * cos(t * 3), brightSteel, 98, 28);
+  const p = swingHandle([1091, 0, 62]);
+  turned(sc, p, ax, [[263, 0], [263, 8], [265, 8.8], [270, 8.2], [273, 6], [273, 0]], darkBrass, 48);
+  const rose = material([139, 66, 42], 'lacquer', {shine: 1.12}),
+    profile = [[268, 0], [268, 7.5], [270, 9], [273, 10.8]];
+  for (let k = 0; k <= 34; k++) {
+    const t = k / 34,
+      r = 10.6 + 5.5 * sin(PI * t) + 3.6 * smooth(.45, .86, t) - 4.6 * smooth(.86, 1, t) - 1.2 * exp(-pow((t - .13 ) /.016, 2)) - .9 * exp(-pow((t - .87 ) /.014, 2));
+    profile.push([274 + 82 * t, r])
+  }
+  profile.push([358, 7.2], [359.3, 4.6], [359.3, 0]);
+  turned(sc, p, ax, profile, rose, 72, {tone: (j, a) => .84 + .105 * sin(10 * a + .065 * j + 1.8 * sin(a * 3 + .3)) + .061 * sin(19 * a - .018 * j) + .055 * cos(6.2 * a + .27 * j)});
+  screw(sc, swingHandle([1091, 359.2, 62]), ax, 3.2, .35, darkBrass)
+}
+function addClock(sc) {
+  const wood = (woodCache??=woodTexture()),
+    patina = (brassCache??=agedMetalTexture('brass')),
+    nickel = (nickelCache??=agedMetalTexture('steel')),
+    plateMat = material([196, 151, 86], 'metal', {shine: .93, tex: patina}),
+    bead = material([168, 145, 97], 'metal', {shine: .8, tex: patina}),
+    reedsMat = material([170, 186, 185], 'steel', {shine: 1.02, tex: nickel}),
+    bridge = material([130, 142, 133], 'steel', {shine: .87, tex: nickel});
+  walnutBase(sc, wood);
+  roundedSolid(sc, 805, 1208, -168, 155, 53.5, 62, 13, 2.2, iron);
+  roundedSolid(sc, 816, 1195, -159, 148, 62, 68.5, 10, 1.5, bead);
+  roundedSolid(sc, 828, 1165, -138, 120, 68.3, 73.5, 7.5, 1.2, iron);
+  for (const yy of [-115, -35, 58, 102])box(sc, [931, yy - 5, 70], [1145, yy + 5, 81], gunmetal);
+  roundedSolid(sc, 829, 1010, -137, 119, 71.0, 77.4, 4, 1.3, steelBlue);
+  box(sc, [1042, -130, 74], [1155, 120, 93], iron);
+  for (const yy of [-164, 151])for (const xx of [833, 1180])screw(sc, [xx, yy > 0 ? 145 : -155, 68.7], [0, 0, 1], 5.1, (xx + yy ) *.22, steel);
+  for (const far of [-153, 133])bearingPlate(sc, far, 8.7, plateMat);
+  feedDrum(sc);
+  turned(sc, [959, 0, 109], [0, 1, 0], [[-156, 0], [-156, 7], [-145, 10], [139, 10], [146, 12], [158, 12], [158, 0]], gunmetal, 62);
+  for (let i = 0; i < 19; i++) {
+    const yy = -125 + i * 13.15, r = 23.3 + .9 * sin(i * .77), different = i % 4 == 0 ? bronze : lightBrass;
+    gear(sc, 959, yy, 109, r, 10, 3.55, .22 * i + .12 * sin(i * 2.31) + handleAngle, different, 8.4, 0);
+    turned(sc, [959, 0, 109], [0, 1, 0], [[yy + 3.4, 8.3], [yy + 3.4, 11.7], [yy + 6.9, 11.7], [yy + 6.9, 8.3]], darkBrass, 32);
+    reed(sc, i, reedsMat, brightSteel);
+  }
+  roundedSolid(sc, 1098, 1154, -139, 124, 119.4, 130.6, 5.6, 2.05, bridge);
+  for (const yy of [-114, -1, 97])screw(sc, [1126, yy, 130.5], [0, 0, 1], 8, .6 + .019 * yy, brightSteel);
+  for (let i = 0; i < 19; i++) {
+    const yy = -124 + i * 13.15;
+    box(sc, [1100.4, yy - .22, 130.58], [1105.1 + (i % 5 == 0 ? 4 : 0), yy + .19, 130.67], darkBrass)
+  }
+  const ax = [0, 1, 0];
+  for (const xx of [887, 959])turned(sc, [xx, 0, xx === 887 ? 114 : 109], ax, [[141, 0], [141, 16.6], [142.4, 17.2], [144.3, 16.6], [145.6, 13.5], [148, 12], [148, 0]], darkBrass, 56);
+  gear(sc, 887, 146, 114, 29, 17, 5.1, .12+drumAngle, bronze, 12.8, 5);
+  gear(sc, 959, 146, 109, 44.3, 26, 6.2, .04+handleAngle, lightBrass, 28.8, 5);
+  turned(sc, [887, 0, 114], ax, [[150, 0], [150, 10.2], [153.3, 10.2], [154, 8.5], [154, 0]], steelBlue, 48);
+  screw(sc, [887, 154, 114], ax, 5.8, .76+drumAngle, brightSteel);
+  for (const xx of [839, 1097, 1154])screw(sc, [xx, 141.7, xx == 1097 ? 94 : 83], ax, xx == 1097 ? 4.7 : 3.8, .023 * xx, lightBrass);
+  crank(sc);
+  handwork(sc);
+  baseNicks(sc)
+}
+
+/* At this scale the larva is a little translucent. The finer cuticle folds
+   run around each segment, while the paler lateral stripe runs along it. */
+function larvalCuticle() {
+  const c = canvas2(700, 224), g = c.getContext('2d'), im = g.createImageData(c.width, c.height), D = im.data;
+  for (let j = 0; j < c.height; j++)for (let i = 0; i < c.width; i++) {
+    const t = i / (c.width - 1),
+      a = j / (c.height - 1) * TAU,
+      m = t * 12.8 + .13 * sin(t * TAU),
+      ph = m - floor(m),
+      d = cos(a),
+      side = exp(-pow((d - .17 - .09 * sin(t * 20) ) /.106, 2)),
+      ring = exp(-pow((ph - .88 + .027 * sin(3 * a + t * 16) ) /.065, 2)),
+      ridge = pow(.5 + .5 * cos(TAU * ph * 3.0 + .59 * sin(a * 2) + .2 * sin(a * 7)), 4) * (.21 + .37 * smooth(.1, .6, d)),
+      stipple = noise(t * 146, 3 + 3 * cos(a), 611) * .5 + noise(t * 318, 4 + 5 * sin(a), 291) * .5,
+      scar = smooth(.67, .83, stipple),
+      fleck = exp(-pow((ph - .69 + .06 * sin(a) ) /.085, 2)) * exp(-pow((d - .66 ) /.10, 2)),
+      v = 245 - 13 * ridge - 17 * ring - 29 * scar - 43 * fleck + 8 * side + 6 * (stipple - .5),
+      q = (j * c.width + i ) *4;
+    D[q] = v + 5 * side;
+    D[q + 1] = v + 2 - 6 * ring;
+    D[q + 2] = v - 4 - 9 * side - 7 * ring;
+    D[q + 3] = 255
+  }
+  g.putImageData(im, 0, 0);
+  return surfaceTex(c)
+}
+
+/* A geometrid larva pauses with the middle of its body lifted clear.
+   The front feet stay at a fresh window and the two sets of prolegs grip
+   the blade behind it. Its cast shadow is part of the same light study. */
+function addInchworm(sc) {
+  const knots = [
+    [.138, -.487, 6.7],
+    [.143, -.52, 7.7],
+    [.15, -.556, 8.0],
+    [.157, -.579, 12],
+    [.160, -.600, 26],
+    [.160, -.615, 41],
+    [.165, -.638, 53],
+    [.175, -.680, 55],
+    [.182, -.718, 46],
+    [.187, -.748, 30],
+    [.191, -.774, 15],
+    [.196, -.797, 7.2],
+    [.204, -.824, 6.2],
+    [.211, -.841, 6.8]
+  ];
+  const frontReach=.032*pulse(.31,.43,.59,.81);
+  const rearReach=.027*pulse(.44,.54,.70,.87);
+  const frontStep=21*(pulse(.31,.36,.37,.45)+.67*pulse(.70,.75,.80,.85));
+  const rearStep=15*(pulse(.44,.49,.50,.57)+.79*pulse(.77,.815,.85,.91));
+  const arch=pulse(.37,.53,.56,.66)-.54*pulse(.58,.68,.71,.84);
+  const attention=pulse(.26,.37,.47,.61);
+  function support(t){
+    const[u,v,z]=catmull(knots,t);
+    const reach=mix(frontReach,rearReach,smooth(.13,.86,t));
+    return [u+reach,v+reach*(2.2-1.2*t),z];
+  }
+  const curve=t=>{
+    const[u,v,z]=support(t),p=leaf3(u,v);
+    const lift=arch*40*pow(sin(PI*t),2.15);
+    const head=exp(-pow(t/.17,2))*(18*attention+frontStep*.50);
+    const tail=exp(-pow((1-t)/.17,2))*rearStep*.50;
+    return [p[0],p[1],p[2]+z+lift+head+tail];
+  };
+  const body = material([160, 171, 107], 'worm', {shine: .72}),
+    skin = material([160, 171, 107], 'worm', {shine: .72, tex: larvalCuticle()}),
+    headMat = material([150, 87, 46], 'worm', {shine: 1.05}),
+    legMat = material([112, 96, 55], 'worm'),
+    dark = material([57, 51, 39], 'lacquer');
+  const radius = t => {
+    const phase = t * 12.8 + .13 * sin(2 * PI * t), fr = phase - floor(phase), crease = exp(-pow((fr - .91 ) /.135, 2));
+    return (6.10 + 1.70 * sin(PI * t) + .65 * cos(TAU * t * 1.9) - 1.35 * crease - .55 * exp(-pow((t - .11 ) /.046, 2)) ) *(1 - .37 * smooth(.93, 1, t))
+  };
+  function frame(t) {
+    const p = curve(t),
+      difference = sub(curve(sat(t + .0009)), curve(sat(t - .0009))),
+      d = unit(difference),
+      dr = sat((radius(sat(t + .0009)) - radius(sat(t - .0009)) ) /(hypot(...difference) || 1), -.63, .63),
+      a = unit(cross(d,[.34*smooth(.83,.995,abs(d[1])),1,0])),
+      b = unit(cross(d, a));
+    return {p, d, a, b, dr}
+  }
+  function outward(t, q) {
+    const{p, d, a, b} = frame(t), n = unit(sub(q, mul(d, dot(q, d))));
+    return {p: plus(p, mul(n, radius(t))), n, d}
+  }
+  sc.grid(218, 52, (t, v) => {
+    const a = v * TAU,
+      {p, a: e, b: f, d, dr} = frame(t),
+      n = plus(mul(e, cos(a)), mul(f, sin(a))),
+      z = n[2],
+      phase = t * 12.8 + .13 * sin(t * TAU),
+      q = phase - floor(phase),
+      r = radius(t),
+      seam = exp(-pow((q - .91 ) /.16, 2)),
+      side = exp(-pow((z + .10 + .13 * sin(t * TAU * 2) ) /.16, 2)) * smooth(.07, .62, abs(n[1])),
+      dorsal = exp(-pow((n[1] - .07 * sin(22 * t) ) /.22, 2)) * smooth(.25, .92, z),
+      speck = noise(t * 63, .7 + n[1] * 8 + z * 5, 948);
+    const dors = cos(a),
+      lat = sin(a),
+      sideStripe = exp(-pow((dors - .04 - .09 * sin(t * TAU * 1.7) ) /.155, 2)),
+      speckle = smooth(.62, .77, speck),
+      shoulder = exp(-pow((dors - .58 ) /.18, 2)),
+      dormant = exp(-pow((q - .74 + .14 * lat ) /.15, 2));
+    let c = blend([77, 106, 82], [194, 206, 135], sat(.43 + .49 * dors + .11 * sin(23 * t) + .13 * speck));
+    c = blend(c, [117, 151, 95], .22 * dorsal);
+    c = blend(c, [231, 216, 147], sideStripe * (.77 - .15 * seam));
+    c = blend(c, [78, 111, 79], shoulder * dormant * .64);
+    c = blend(c, [108, 119, 68], seam * .47);
+    c = blend(c, [224, 214, 147], speckle * .39);
+    c = blend(c, [98, 77, 52], (1 - smooth(.005, .067, t) ) *.55);
+    return {p: plus(p, mul(n, r)), n: unit(sub(n, mul(d, dr))), uv: [t, v], tint: c}
+  }, skin);
+  const c = curve(.001), hc = plus(c, [-3.7, 1.0, -.42]), hr = [8.2, 6.70, 6.64];
+  ellipsoid(sc, hc, hr, headMat, (u, v, n) => {
+    const fur = exp(-pow((abs(n[1]) - .29 - .25 * (1 - n[2]) ) /.087, 2)) * smooth(.03, .88, -n[0]),
+      mottle = noise(10 * u, 8 * v, 113);
+    let tint = blend([115, 63, 39], [204, 129, 62], sat(.51 + .27 * n[2] + .18 * sin(TAU * u * 2.5) + .21 * mottle));
+    tint = blend(tint, [87, 55, 40], .7 * fur);
+    return {tint}
+  }, 43, 26);
+  const tail = curve(.989);
+  ellipsoid(sc, tail, [4.74, 4.16, 4.26], body, null, 25, 13);
+  for (const s of [-1, 1]) {
+    for (const t of [.051, .101, .153, .88, .945, .977]) {
+      const o=outward(t,[.12,s,-.52]),[u,v]=support(t);
+      const uv=[u+(t<.2?-.005:.001),v+s*.028];
+      const [,restV]=catmull(knots,t);
+      for(const hole of bites){
+        const du=abs(uv[0]-hole.u)/hole.du,dv=abs(v+s*.028-hole.v)/hole.dv;
+        const side=restV+s*.028<hole.v?-1:1;
+        uv[1]+=side*hole.dv*1.03*(1-smooth(.55,1.32,du))*(1-smooth(.27,1.16,dv));
+      }
+      const p=leaf3(...uv),step=t<.2?frontStep:rearStep;
+      const dst=[p[0]-step*.15,p[1]+s*step*.06,p[2]+.38+step*.55];
+      const mid=blend(o.p,dst,.56);
+      mid[0]-=t<.2?2.4:1.5;
+      mid[1]+=s*(t<.2?2.6:2.1);
+      mid[2]+=step*.17;
+      const rear = t > .5;
+      const rr = rear ? 2.2 : .85;
+      tube(sc, h => catmull([o.p, mid, dst], h), h => rr * (1 - .47 * h), rear ? body : legMat, 9, 8);
+      if (rear)ellipsoid(sc, dst, [2.8, 1.55, .83], legMat, null, 12, 7)
+    }
+    const spots = [.20, .285, .365, .451, .526, .609, .688, .770, .85];
+    for (const t of spots) {
+      const o = outward(t, [.14, s, -.08]);
+      const p = plus(o.p, mul(o.n, .2));
+      ellipsoid(sc, p, [.97, .80, .96], dark, null, 12, 7);
+      ellipsoid(sc, plus(p, mul(o.n, .4)), [.48, .40, .51], material([203, 157, 81], 'worm'), null, 9, 5)
+    }
+    for (const[q, z, sz]of [[-.53, .16, .77], [-.68, .06, .53], [-.45, .34, .43], [-.68, .25, .41]]) {
+      const yy = s * sqrt(max(0, 1 - q * q - z * z)), eye = [hc[0] + hr[0] * q, hc[1] + hr[1] * yy, hc[2] + hr[2] * z];
+      ellipsoid(sc, eye, [sz, sz * .74, sz * .91], dark, null, 13, 8)
+    }
+    const jaw = plus(hc, [-6.67,s*2,-2.91]);
+    ellipsoid(sc,jaw,[2.08,1.3,1.91],dark,null,17,9);
+    const antenna=plus(hc,[-6.3,s*3.7,-.38]);
+    const feel=sin(53*time+1.4*s)*attention;
+    const end=plus(antenna,[-5.9-1.3*attention,s*(1.6+1.5*feel),2.3+2.2*attention]);
+    tube(sc,t=>blend(antenna,end,t),t=>.62-.38*t,headMat,6,7);
+  }
+  const r = rand(5141);
+  for (let j = 0; j < 33; j++) {
+    const t = .034 + .93 * r(),
+      s = j % 2 ? 1 : -1,
+      dir = [r() * .4 - .2, s * .66, .58 + r() * .36],
+      q = outward(t, dir),
+      dst = plus(q.p, plus(mul(q.n, 1.4 + 2 * r()), mul(q.d, -1.1)));
+    tube(sc, h => blend(q.p, dst, h), h => .13 * (1 - .72 * h), legMat, 2, 5)
+  }
+}
+function tableFragments(sc) {
+  const patches = [[9, 67, 6.8, .55], [48, 113, 3.2, 2.33], [58, 107, 1.5, .57], [214, 248, 4.9, .81], [225, 251, 1.6, 2.9], [408, 306, 2.9, 1.09]];
+  for (const[x, y, r, a]of patches) {
+    const c = [x, y, .9 + r * .14], pts = [];
+    for (let j = 0; j < 7; j++) {
+      const t = j * TAU / 7, q = r * (.6 + .5 * hash(j, x, 66)), xx = q * cos(t), yy = .54 * q * sin(t);
+      pts.push([x + xx * cos(a) - yy * sin(a), y + xx * sin(a) + yy * cos(a), .2 + q * .23 * hash(j, y, 36)])
+    }
+    for (let j = 0; j < 7; j++)sc.face([c, pts[j], pts[(j + 1 ) %7]], material([158 + 18 * hash(x, j), 105 + 15 * hash(y, j), 58]))
+  }
+}
+
+/* Ground shadows are developed by height. A blade curled well off the cloth
+   casts a wider penumbra than a wooden foot or a crumb that touches it. */
+function boxFilter(src, dst, w, h, rad, vertical) {
+  const n = 2 * rad + 1, outer = vertical ? w : h, inner = vertical ? h : w;
+  for (let j = 0; j < outer; j++) {
+    const k = vertical ? 1 : w, s = vertical ? w : 1, off = j * k;
+    let sum = src[off] * (rad + 1);
+    for (let t = 1; t <= rad; t++)sum += src[off + min(inner - 1, t) * s];
+    for (let i = 0; i < inner; i++) {
+      dst[off + i * s] = sum / n;
+      sum += src[off + min(inner - 1, i + rad + 1) * s] - src[off + max(0, i - rad) * s]
+    }
+  }
+}
+function groundShadow(z, w, h, res) {
+  const total = new Float32Array(w * h),
+    a = new Float32Array(w * h),
+    b = new Float32Array(w * h),
+    bands = [[0, 32, 1.6], [32, 63, 3.2], [63, 104, 5.6], [104, 139, 8.1], [139, 1000, 11.4]];
+  for (const[lo, hi, blur]of bands) {
+    for (let i = 0; i < a.length; i++)a[i] = (z[i] > lo && z[i] <= hi ) ?(.91 + .09 * exp(-z[i] / 46) ) : 0;
+    const radius = max(1, Math.round(blur * res));
+    for (let t = 0; t < 2; t++) {
+      boxFilter(a, b, w, h, radius, false);
+      boxFilter(b, a, w, h, radius, true)
+    }
+    for (let i = 0; i < a.length; i++)total[i] += a[i]
+  }
+  return total
+}
+
+/* Render the cloth separately. Each visible crossing alternates warp and
+   weft. A long variation along warp yarns comes from the dye, not a screen. */
+function clothTile() {
+  const n = 288, c = canvas2(n, n), g = c.getContext('2d'), im = g.createImageData(n, n), d = im.data, threads = 36;
+  for (let j = 0; j < n; j++)for (let i = 0; i < n; i++) {
+    const I = (j * n + i ) *4,
+      warp = i * threads / n + .085 * sin(j * TAU / n * 3) + .035 * cos(j * TAU / n * 7),
+      weft = j * threads / n + .12 * sin(i * TAU / n * 2);
+    const u = warp - floor(warp),
+      v = weft - floor(weft),
+      a = sin(PI * u),
+      b = sin(PI * v),
+      over = (floor(warp) + floor(weft) ) &1;
+    const k = over ? (5.3 * a + .9 * b - 3.8 ) : (.9 * a + 5.0 * b - 3.8),
+      strand = (over ? hash((floor(warp) + 36 ) %36, 0, 22) : hash((floor(weft) + 36 ) %36, 1, 23) ) -.5;
+    const lint = (hash(i, j, 991) - .5 ) *1.7;
+    d[I] = sat(130 + 10 * (k + 2.6 * strand + lint), 0, 255);
+    d[I + 1] = d[I];
+    d[I + 2] = d[I];
+    d[I + 3] = 255
+  }
+  return d
+}
+function groundPlate(w, h, scale) {
+  const tiny = canvas2(256, 178),
+    g = tiny.getContext('2d'),
+    im = g.createImageData(tiny.width, tiny.height),
+    d = im.data;
+  for (let j = 0; j < tiny.height; j++)for (let i = 0; i < tiny.width; i++) {
+    const x = i / tiny.width, y = j / tiny.height, o = (j * tiny.width + i ) *4;
+    const lamp = exp(-1.55 * pow((x - .23 ) /.70, 2) - 1.1 * pow((y - .22 ) /.77, 2)),
+      slope = sat(.90 * x + .26 * y),
+      n = noise(x * 5 + .6, y * 6, 7) - .49,
+      wash = noise(x * 12 + 7 * y, y * 27 - x * 3, 18) - .5,
+      lower = exp(-pow((x - .67 ) /.7, 2) - pow((y - 1.18 ) /.42, 2)),
+      edge = (pow(abs(x - .51) * 1.6, 3) + pow(abs(y - .46) * 1.53, 4));
+    d[o] = 23 + 35 * lamp + 5 * n + 2.5 * wash + 8 * lower - 5 * edge;
+    d[o + 1] = 43 + 43 * lamp - 6 * slope + 9 * n + 2.1 * wash + 5 * lower - 6 * edge;
+    d[o + 2] = 49 + 33 * lamp + 2 * slope + 11 * n + 2.3 * wash + 8 * lower - 4 * edge;
+    d[o + 3] = 255
+  }
+  g.putImageData(im, 0, 0);
+  const cv = canvas2(w, h), ctx = cv.getContext('2d');
+  ctx.drawImage(tiny, 0, 0, w, h);
+  const pic = ctx.getImageData(0, 0, w, h), D = pic.data, tile = clothTile(), nb = 288, grain = .097;
+  const inv = 1 / scale;
+  for (let j = 0; j < h; j++) {
+    let ix = ((j * inv * .347 ) *2.16 + 2200), iy = ((j * inv * 1.11 ) *2.16 + 2300);
+    for (let i = 0; i < w; i++, ix += .956 * 2.16 * inv, iy -= .338 * 2.16 * inv) {
+      const o = (j * w + i ) *4,
+        tx = floor(ix) % nb,
+        ty = (floor(iy) % nb + nb ) %nb,
+        q = (tile[(ty * nb + tx ) *4] - 130 ) *grain * (.54 + .32 * D[o + 1] / 86);
+      D[o] += q;
+      D[o + 1] += q * .98;
+      D[o + 2] += q * .90
+    }
+  }
+  return pic
+}
+function shadowPlate(scene) {
+  const res = 1.30,
+    x0 = -140,
+    y0 = -406,
+    w = Math.ceil(1670 * res),
+    h = Math.ceil(925 * res),
+    zbuf = new Float32Array(w * h);
+  zbuf.fill(-1);
+  for (const p of scene.vertices) {
+    p.sx = (p.lx - x0 ) *res;
+    p.sy = (p.ly - y0 ) *res
+  }
+  raster(scene, w, h, 1, zbuf, null, true);
+  const shade = groundShadow(zbuf, w, h, res);
+  return {w, h, res, x0, y0, zbuf, shade}
+}
+/* Scan convert both viewing planes with the same alpha test. Sunlight can
+   pass through every single bite, between the reeds, and through the crank. */
+function raster(scene, w, h, scale, depth, im, shadowPass) {
+  const data = im && im.data;
+  for (const tr of scene.triangles) {
+    const A = tr[0],
+      B = tr[1],
+      C = tr[2],
+      mat = tr[3],
+      ax = shadowPass ? A.sx : A.x * scale,
+      ay = shadowPass ? A.sy : A.y * scale,
+      bx = shadowPass ? B.sx : B.x * scale,
+      by = shadowPass ? B.sy : B.y * scale,
+      cx = shadowPass ? C.sx : C.x * scale,
+      cy = shadowPass ? C.sy : C.y * scale;
+    const den = (by - cy ) *(ax - cx) + (cx - bx ) *(ay - cy);
+    if (abs(den) < 1e-6)continue;
+    const loX = max(0, Math.ceil(min(ax, bx, cx) - .5)),
+      hiX = min(w - 1, floor(max(ax, bx, cx) - .5)),
+      loY = max(0, Math.ceil(min(ay, by, cy) - .5)),
+      hiY = min(h - 1, floor(max(ay, by, cy) - .5));
+    if (loX > hiX || loY > hiY)continue;
+    const iu = 1 / den,
+      da = (by - cy ) *iu,
+      db = (cy - ay ) *iu,
+      ea = (cx - bx ) *iu,
+      eb = (ax - cx ) *iu,
+      px = loX + .5 - cx,
+      py = loY + .5 - cy;
+    const adc = A.z - C.z,
+      bdc = B.z - C.z,
+      au = A.u - C.u,
+      bu = B.u - C.u,
+      av = A.v - C.v,
+      bv = B.v - C.v,
+      ar = A.r - C.r,
+      br = B.r - C.r,
+      ag = A.g - C.g,
+      bg = B.g - C.g,
+      ab = A.b - C.b,
+      bb = B.b - C.b;
+    const tex = mat.tex, T = tex && tex.data, tw = tex ? tex.w : 0, th = tex ? tex.h : 0, twm = tw - 1, thm = th - 1;
+    let a0 = da * px + ea * py, b0 = db * px + eb * py;
+    for (let y = loY; y <= hiY; y++, a0 += ea, b0 += eb) {
+      let a = a0, b = b0, ind = y * w + loX;
+      for (let x = loX; x <= hiX; x++, a += da, b += db, ind++) {
+        if (a < -.000015 || b < -.000015 || a + b > 1.000015)continue;
+        const z = C.z + a * adc + b * bdc;
+        if (z < depth[ind] - .0002)continue;
+        let ru = 255, gu = 255, blu = 255, alpha = 255;
+        if (tex && (!shadowPass || mat.cut)) {
+          const tx = sat(C.u + a * au + b * bu) * twm, ty = sat(C.v + a * av + b * bv) * thm;
+          if (shadowPass) {
+            if (T[(Math.round(ty) * tw + Math.round(tx) ) *4 + 3] < 115)continue
+          }
+          else {
+            const i0 = tx | 0,
+              j0 = ty | 0,
+              u1 = tx - i0,
+              v1 = ty - j0,
+              ii = (j0 * tw + i0 ) *4,
+              jj = min(twm, i0 + 1) * 4 + j0 * tw * 4,
+              kk = (min(thm, j0 + 1) * tw + i0 ) *4,
+              ll = (min(thm, j0 + 1) * tw + min(twm, i0 + 1) ) *4,
+              aa = (1 - u1 ) *(1 - v1),
+              ba = u1 * (1 - v1),
+              ca = (1 - u1 ) *v1,
+              dd = u1 * v1;
+            alpha = T[ii + 3] * aa + T[jj + 3] * ba + T[kk + 3] * ca + T[ll + 3] * dd;
+            if (alpha < 90)continue;
+            ru = T[ii] * aa + T[jj] * ba + T[kk] * ca + T[ll] * dd;
+            gu = T[ii + 1] * aa + T[jj + 1] * ba + T[kk + 1] * ca + T[ll + 1] * dd;
+            blu = T[ii + 2] * aa + T[jj + 2] * ba + T[kk + 2] * ca + T[ll + 2] * dd;
+          }
+        }
+        depth[ind] = z;
+        if (shadowPass)continue;
+        const q = ind * 4;
+        let red = (C.r + a * ar + b * br ) *ru / 255, green = (C.g + a * ag + b * bg ) *gu / 255, blue = (C.b + a * ab + b * bb ) *blu / 255;
+        if (mat.kind === 'metal' || mat.kind === 'steel') {
+          const m = max(red, green, blue);
+          if (m > 178) {
+            const k = (178 + 78 * (1 - exp(-(m - 178) / 78)) ) /m;
+            red *= k;
+            green *= k;
+            blue *= k
+          }
+        }
+        if (alpha < 230) {
+          let f = (alpha - 65 ) /185;
+          red = mix(data[q], red, f);
+          green = mix(data[q + 1], green, f);
+          blue = mix(data[q + 2], blue, f)
+        }
+        data[q] = red;
+        data[q + 1] = green;
+        data[q + 2] = blue
+      }
+    }
+  }
+}
+function expose(im, depth, smat, scale) {
+  const {w: mw, h: mh, x0, y0, res, zbuf, shade} = smat,
+    w = im.width,
+    h = im.height,
+    D = im.data,
+    det = .942 * .753 + .336 * .267,
+    inv = 1 / scale;
+  const taps = [[0, 0], [-.67, -.27], [.23, -.70], [.61, .18], [-.29, .60], [-.9, .29], [.16, .97], [.91, -.42], [-.26, -.99], [.45, .54], [-.45, .1], [.1, -.3]];
+  for (let j = 0; j < h; j++) {
+    const py = (j + .5 ) *inv - 344;
+    let wx = (.753 * (.5 * inv - 151) + .336 * py ) /det, wy = (-.267 * (.5 * inv - 151) + .942 * py ) /det;
+    for (let i = 0; i < w; i++, wx += .753 / det * inv, wy -= .267 / det * inv) {
+      const ind = j * w + i,
+        z = depth[ind],
+        sx = (wx + z * (.336 * .656 / det + sunX) - x0 ) *res,
+        sy = (wy + z * (.942 * .656 / det + sunY) - y0 ) *res,
+        ix = floor(sx),
+        iy = floor(sy);
+      if (ix < 12 || iy < 12 || ix >= mw - 12 || iy >= mh - 12)continue;
+      if (z <= .03) {
+        const a = sx - ix,
+          b = sy - iy,
+          k = iy * mw + ix,
+          cover = sat((1 - b ) *mix(shade[k], shade[k + 1], a) + b * mix(shade[k + mw], shade[k + mw + 1], a));
+        if (cover > .001) {
+          const o = ind * 4;
+          D[o] *= 1 - .49 * cover;
+          D[o + 1] *= 1 - .46 * cover;
+          D[o + 2] *= 1 - .37 * cover
+        }
+        continue
+      }
+      const raw = zbuf[iy * mw + ix] - z,
+        probe = max(raw, zbuf[(iy + 4 ) *mw + ix + 2] - z, zbuf[(iy - 4 ) *mw + ix - 2] - z, zbuf[(iy + 2 ) *mw + ix - 4] - z, zbuf[(iy - 2 ) *mw + ix + 4] - z);
+      if (probe < .48)continue;
+      const radius = sat(.72 + .093 * max(0, probe) * res, .72, 15),
+        bias = 1.42 + min(2.3, .32 * (abs(zbuf[iy * mw + ix + 1] - zbuf[iy * mw + ix - 1]) + abs(zbuf[(iy + 1 ) *mw + ix] - zbuf[(iy - 1 ) *mw + ix])));
+      let hits = 0;
+      for (let k = 0; k < taps.length; k++) {
+        const q = taps[k], dz = zbuf[(floor(sy + q[1] * radius) ) *mw + floor(sx + q[0] * radius)] - z;
+        if (dz > bias)hits += smooth(bias, bias + 2.2, dz)
+      }
+      if (hits < .01)continue;
+      const s = hits / taps.length, o = ind * 4, ambient = z < .15 ? .50 : .41;
+      D[o] = D[o] * (1 - s * ambient * .99);
+      D[o + 1] = D[o + 1] * (1 - s * ambient * .89);
+      D[o + 2] = D[o + 2] * (1 - s * ambient * .73)
+    }
+  }
+}
+
+/* A tooth must fit inside a hole before its reed can sound. Intersect each
+   actual perforation with the nineteen physical reading lanes, keeping both
+   chords and rests. No second, hand-entered score is used for playback. */
+function readLeaf() {
+  const pitches = [50, 53, 57, 60, 62, 65, 67, 69, 72, 74, 76, 77, 79, 81, 84, 86, 89, 91, 93], notes = [];
+  for (const h of bites) {
+    if (abs(h.v) + h.dv > .98)continue;
+    const edge = steps(90, t => restLeaf(...holeUV(h,t)));
+    for (let i = 0; i < pitches.length; i++) {
+      const lane = -124 + i * 13.15, hit = [];
+      for (let j = 1; j < edge.length; j++) {
+        const A = edge[j - 1], B = edge[j];
+        if ((A[1] > lane ) ===(B[1] > lane))continue;
+        hit.push(mix(A[0], B[0], (lane - A[1] ) /(B[1] - A[1])))
+      }
+      if (hit.length < 2)continue;
+      const lo = min(...hit), hi = max(...hit);
+      if (hi - lo < 4.8)continue;
+      const distance = 959 - hi, t = .18 + distance / 79.5 + .022 * sin(distance * .023) + .021 * sin(distance * .0113);
+      notes.push({t: max(.09, t), key: pitches[i], i, force: .70 + .26 * smooth(5, 20, hi - lo), width: hi - lo})
+    }
+  }
+  notes.sort((a, b) => a.t - b.t);
+  const last = new Map();
+  return notes.filter(n => {
+    const t = last.get(n.i) ?? -1e4;
+    if (n.t - t < .089)return false;
+    last.set(n.i, n.t);
+    return true
+  })
+}
+function soundPlate(rate = 44100) {
+  const notes = readLeaf(),
+    length = Math.ceil((notes[notes.length - 1].t + 3.0 ) *rate),
+    L = new Float32Array(length),
+    R = new Float32Array(length);
+  function mode(start, f, amplitude, life, attack, pan, duration) {
+    if (f > .46 * rate)return;
+    const stop = min(length - start, Math.ceil(rate * min(duration, life * 8))),
+      d = exp(-1 / (life * rate)),
+      w = TAU * f / rate,
+      A = 2 * d * cos(w),
+      B = -d * d;
+    let y0 = 0, y1 = sin(w) * amplitude, al = sqrt(1 - pan), ar = sqrt(pan), fade = 1 / (attack * rate);
+    for (let i = 0; i < stop; i++) {
+      const v = y1 * min(1, (i + 1 ) *fade), next = A * y1 + B * y0;
+      L[start + i] += v * al;
+      R[start + i] += v * ar;
+      y0 = y1;
+      y1 = next
+    }
+  }
+  for (let j = 0; j < notes.length; j++) {
+    const n = notes[j],
+      f = 440 * pow(2, (n.key - 69 + (hash(n.i, 188) - .5 ) *.036 ) /12),
+      s = Math.round(rate * n.t),
+      pan = .33 + .32 * (n.i / 18),
+      vel = .18 * n.force * (.86 + .19 * hash(j, n.i, 53)),
+      life = .49 + .22 * (1 - n.i / 18);
+    mode(s, f, vel, life, .0038, pan, 3.1);
+    mode(s, f * 2.003, vel * .234, .235, .0021, pan - .015, 1.6);
+    mode(s, f * 3.012, vel * .079, .137, .0014, pan, 1.2);
+    mode(s, f * 5.91, vel * .164, .045, .00094, pan + .033, .43);
+    mode(s, f * 8.56, vel * .044, .028, .0007, pan, .26);
+    mode(s + Math.round(.008 * rate), f * .9988, vel * .086, life * 1.21, .015, pan + .037, 3.1);
+    mode(s, 192 + 10 * hash(n.i, 3), vel * .070, .053, .0011, .45, .36);
+    mode(s, 328, vel * .038, .043, .0013, .55, .31);
+    const r = rand(16944 + j * 811), bl = roundSamples(.021);
+    let lo = 0, former = 0;
+    for (let k = 0; k < bl; k++) {
+      lo += .47 * (r() * 2 - 1 - lo);
+      let v = (lo - former * .83 ) *vel * .21 * exp(-k / (rate * .0035)) * min(1, k / (rate * .00055));
+      former = lo;
+      L[s + k] += v * .76;
+      R[s + k] += v * .66
+    }
+  }
+  function roundSamples(t) {
+    return Math.round(t * rate)
+  }
+  const a = L.slice(),
+    b = R.slice(),
+    d1 = roundSamples(.021),
+    d2 = roundSamples(.043),
+    d3 = roundSamples(.072);
+  let peak = 0;
+  for (let i = 0; i < length; i++) {
+    if (i > d1) {
+      L[i] += .102 * b[i - d1];
+      R[i] += .083 * a[i - d1]
+    }
+    if (i > d2) {
+      L[i] += .060 * a[i - d2];
+      R[i] += .078 * b[i - d2]
+    }
+    if (i > d3) {
+      L[i] += .037 * b[i - d3];
+      R[i] += .041 * a[i - d3]
+    }
+    peak = max(peak, abs(L[i]), abs(R[i]))
+  }
+  const gain = .71 / max(.001, peak);
+  for (let i = 0; i < length; i++) {
+    const k = gain * sat((length - i - 1 ) /(.12 * rate));
+    L[i] *= k;
+    R[i] *= k
+  }
+  return {rate, L, R, notes}
+}
+function waveFile(track) {
+  const {rate, L, R} = track, bytes = new Uint8Array(44 + L.length * 4), v = new DataView(bytes.buffer);
+  const str = (p, s) => {
+    for (let j = 0; j < s.length; j++)bytes[p + j] = s.charCodeAt(j)
+  };
+  str(0, 'RIFF');
+  v.setUint32(4, bytes.length - 8, true);
+  str(8, 'WAVE');
+  str(12, 'fmt ');
+  v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true);
+  v.setUint16(22, 2, true);
+  v.setUint32(24, rate, true);
+  v.setUint32(28, rate * 4, true);
+  v.setUint16(32, 4, true);
+  v.setUint16(34, 16, true);
+  str(36, 'data');
+  v.setUint32(40, L.length * 4, true);
+  for (let i = 0; i < L.length; i++) {
+    v.setInt16(44 + 4 * i, Math.round(32767 * sat(L[i], -1, 1)), true);
+    v.setInt16(46 + 4 * i, Math.round(32767 * sat(R[i], -1, 1)), true)
+  }
+  return bytes
+}
+function connectHandle(button, status) {
+  let audio = null, active = false;
+  function state(value) {
+    active = value;
+    button.setAttribute('aria-pressed', String(value));
+    button.setAttribute('aria-label', value ? '停止播放叶谱' : '播放叶上的乐句');
+    button.title = value ? '停止播放' : '听叶上的谱'
+  }
+  button.addEventListener('click', () => {
+    if (active) {
+      audio.pause();
+      audio.currentTime = 0;
+      state(false);
+      return
+    }
+    try {
+      if (!audio) {
+        const blob = new Blob([waveFile(soundPlate())], {type: 'audio/wav'});
+        audio = new Audio(URL.createObjectURL(blob));
+        audio.addEventListener('ended', () => state(false));
+        audio.addEventListener('error', () => {
+          state(false);
+          status.textContent = '声音暂时无法播放。收藏包内附有同一段叶谱录音。'
+        })
+      }
+      status.textContent = '';
+      audio.currentTime = 0;
+      state(true);
+      const playing = audio.play();
+      if (playing)playing.catch (() => {
+        state(false);
+        status.textContent = '声音暂时无法播放。收藏包内附有同一段叶谱录音。'
+      })
+    } catch (e) {
+      state(false);
+      status.textContent = '声音暂时无法播放。收藏包内附有同一段叶谱录音。'
+    }
+  })
+}
+
+function paint(canvas, scale) {
+  const targetWidth = Math.round(W * scale), targetHeight = Math.round(H * scale);
+  canvas.width = targetWidth;
+  canvas.height = targetHeight;
+  const oversample = scale > 2.5 ? 1.12 : 1.19,
+    sw = Math.round(targetWidth * oversample),
+    sh = Math.round(H * sw / W),
+    pixelScale = sw / W;
+  const scene = new Studio();
+  addClock(scene);
+  addLeaf(scene,sat(pixelScale*1.12,1.05,3.15));
+  addInchworm(scene);
+  tableFragments(scene);
+  const ground=(groundCache??=groundPlate(sw,sh,pixelScale));
+  const im = new ImageData(new Uint8ClampedArray(ground.data),sw,sh), depth = new Float32Array(sw * sh), smat = shadowPlate(scene);
+  raster(scene, sw, sh, pixelScale, depth, im, false);
+  expose(im, depth, smat, pixelScale);
+  const working = canvas2(sw, sh);
+  working.getContext('2d', {alpha: false}).putImageData(im, 0, 0);
+  const output = canvas.getContext('2d', {alpha: false});
+  output.imageSmoothingEnabled = true;
+  output.imageSmoothingQuality = 'high';
+  output.drawImage(working, 0, 0, targetWidth, targetHeight);
+  canvas.dataset.rendered = 'true'
+}
+
+
+let time=0,feedTravel=0,handleAngle=0,drumAngle=0;
+let woodCache,brassCache,nickelCache,leafTexture,restGrid,rollerSurface,groundCache,score;
+const reedFlex=new Float64Array(19);
+const pulse=(a,b,c,d)=>smooth(a,b,time)*(1-smooth(c,d,time));
+function swingHandle(p){
+  const x=p[0]-959,z=p[2]-109;
+  return [959+cos(handleAngle)*x-sin(handleAngle)*z,p[1],109+sin(handleAngle)*x+cos(handleAngle)*z];
+}
+function reedResponse(age,lane){
+  if(age<=0||age>=.125)return 0;
+  return sin(age*(96+lane*3.4))*smooth(0,.007,age)*(1-smooth(.032,.125,age));
+}
+function paintFrame(phase){
+  time=phase/TAU;
+  const first=smooth(.095,.245,time),second=smooth(.365,.515,time),release=smooth(.645,.87,time);
+  handleAngle=.91*first+.69*second-1.60*release;
+  drumAngle=-handleAngle*26/17;
+  feedTravel=23*first+19*second-42*release;
+  if(!score){
+    const notes=readLeaf(),start=notes[0].t;
+    score=notes.filter(n=>n.t<start+.57).map(n=>{
+      const lead=n.t-start,arrival=lead<.27?.122+lead*.43:.379+(lead-.27)*.41;
+      return {i:n.i,t:arrival,force:n.force};
+    });
+  }
+  reedFlex.fill(0);
+  for(const n of score){
+    const push=9.5*n.force*reedResponse(time-n.t,n.i);
+    reedFlex[n.i]+=push;
+    if(n.i>0)reedFlex[n.i-1]+=push*.20;
+    if(n.i<18)reedFlex[n.i+1]+=push*.15;
+  }
+  paint(document.getElementById('painting'),outputWidth/W);
+}
+window.DUR=8;
+window.render=(seconds)=>{
+  if(!Number.isFinite(seconds))throw new TypeError('Expected seconds');
+  const t=((seconds%window.DUR)+window.DUR)%window.DUR;
+  paintFrame(t*2*Math.PI/window.DUR);
+};
+window.READY=true;
+if(!params.has('render')){
+  window.render(0);
+  const control=document.createElement('label');control.textContent='时间 ';
+  const scrub=document.createElement('input');scrub.type='range';scrub.min=0;scrub.max=8;scrub.step=.04;scrub.value=0;
+  scrub.setAttribute('aria-label','动画时间');let frame=0;
+  scrub.oninput=()=>{cancelAnimationFrame(frame);frame=requestAnimationFrame(()=>window.render(Number(scrub.value)));};
+  control.append(scrub);document.body.append(control);
+}
+</script></html>

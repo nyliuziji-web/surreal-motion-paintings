@@ -1,0 +1,240 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>补到一半</title>
+<style>html,body{height:100%;margin:0;background:#151717}body{display:grid;place-items:center}canvas,#art{display:block;width:min(100vw,137.5vh);height:auto;aspect-ratio:1210/880}svg{display:block;width:100%;height:100%}#art{position:relative}.blackout{position:absolute;inset:0;background:#111817;pointer-events:none}label{position:fixed;bottom:1rem;left:50%;transform:translateX(-50%);font:14px system-ui;color:#fff;background:#151717e8;padding:.6rem 1rem;border-radius:4px}input{vertical-align:middle}</style>
+<canvas id="painting" width="1210" height="880" aria-label="补到一半"></canvas><script>
+'use strict';
+const params=new URLSearchParams(location.search),outputWidth=Number(params.get('w'))||1210;
+document.querySelector('canvas').width=outputWidth;document.querySelector('canvas').height=Math.round(outputWidth*880/1210);
+let wallPlate,wallSeed;
+const shadowLayer=document.createElement('canvas');
+shadowLayer.width=1210;shadowLayer.height=880;
+function paintFrame(phase){
+'use strict';
+const canvas=document.querySelector('canvas'),ctx=canvas.getContext('2d',{alpha:false,willReadFrequently:true}),W=1210,H=880,S=canvas.width/W;
+let seed=14579;
+function r(){seed|=0;seed=seed+0x6D2B79F5|0;let t=Math.imul(seed^seed>>>15,1|seed);t=t+Math.imul(t^t>>>7,61|t)^t;return ((t^t>>>14)>>>0)/4294967296}
+const sin=Math.sin,cos=Math.cos,pi=Math.PI,exp=Math.exp,clamp=(x,a,b)=>Math.min(b,Math.max(a,x)),mix=(x,y,t)=>x+(y-x)*t;
+function hash(x,y){let t=Math.imul(x+17,374761393)+Math.imul(y-13,668265263);t=Math.imul(t^(t>>>13),1274126177);return ((t^t>>>16)>>>0)/4294967296}
+function noise(x,y){let i=Math.floor(x),j=Math.floor(y);x-=i;y-=j;x*=x*(3-2*x);y*=y*(3-2*y);return mix(mix(hash(i,j),hash(i+1,j),x),mix(hash(i,j+1),hash(i+1,j+1),x),y)}
+// Each spatial frequency corresponds to a scale of the limewash, from broad washes to exposed grit.
+if(!wallPlate){
+const pixels=ctx.createImageData(canvas.width,canvas.height),d=pixels.data;
+for(let y=0,k=0;y<canvas.height;y++)for(let x=0;x<canvas.width;x++,k+=4){
+ let a=x/S,b=y/S;
+ let wash=noise(a/255,b/235)*.52+noise(a/118,b/99)*.29+noise(a/40,b/42)*.14+noise(a/14,b/10)*.05;
+ let light=clamp(.20+.64*a/W+.20*b/H+.82*(wash-.5),0,1);
+ let bloom=noise(a/52,b/58)*.6+noise(a/13,b/12)*.25+noise(a/4,b/4)*.15;
+ let dust=8*(noise(a/1.7,b/1.7)-.5)+7*(hash(x,y)-.5)+18*Math.max(0,bloom-.51);
+ d[k]=mix(151,234,light)+dust;d[k+1]=mix(174,225,light)+dust;d[k+2]=mix(167,201,light)+dust;d[k+3]=255;
+}
+ctx.putImageData(pixels,0,0);
+}
+ctx.setTransform(S,0,0,S,0,0);
+let g=ctx;
+function path(points,col,w){g.strokeStyle=col;g.lineWidth=w;g.lineCap='round';g.lineJoin='round';g.beginPath();for(let i=0;i<points.length;i++){let p=points[i];i?g.lineTo(p.x,p.y):g.moveTo(p.x,p.y)}g.stroke()}
+function P(x,y){return {x,y}}
+function dot(x,y,rx,ry,a,c){g.fillStyle=c;g.beginPath();g.ellipse(x,y,rx,ry,a,0,2*pi);g.fill()}
+if(!wallPlate){
+for(let n=0;n<21000;n++){let x=r()*W,y=r()*H,h=r();dot(x,y,.2+1.6*r()**3,.08+.46*r(),r()*.9,h<.56?'rgba(90,100,83,.12)':'rgba(255,249,218,.37)')}
+wallPlate=document.createElement('canvas');wallPlate.width=canvas.width;wallPlate.height=canvas.height;
+wallPlate.getContext('2d').drawImage(canvas,0,0);wallSeed=seed;
+}
+ctx.drawImage(wallPlate,0,0,W,H);seed=wallSeed;
+const U=92,V=68;
+const time=phase/(2*pi);
+function ease(a,b,t){let x=clamp((t-a)/(b-a),0,1);return x*x*(3-2*x)}
+function effort(t){
+ return ease(.12,.34,t)*(1-ease(.44,.61,t))
+   -.34*ease(.46,.61,t)*(1-ease(.61,.77,t))
+   +.13*ease(.69,.77,t)*(1-ease(.77,.95,t));
+}
+const pull=effort(time),hang=effort(time-.095),backlash=effort(time-.18);
+function strain(i,j){
+ let dx=(i-61)/12,dy=(j-29)/22;
+ let cone=exp(-.52*(dx*dx+dy*dy));
+ let arrival=.026*Math.hypot(dx,dy);
+ return cone*effort(time-arrival);
+}
+function shape(u,v){
+ let belly=Math.max(0,sin(pi*u)),wave=sin(9*pi*u+v*2.2+.8*sin(4*pi*u)),f=v**.88;
+ let x=-64+1124*u+f*(-100*sin(pi*u*1.22)+ 57*wave*belly +20*sin(4*pi*u+.3)*v*belly-44*u**6);
+ let top=60+38*u+125*belly-14*sin(pi*u*2);
+ let h=(130+432*belly**.84+56*sin(2*pi*u)+37*sin(5*pi*u))* (1-.65*u**9);
+ let y=top+v*h+f*(24*wave*belly+17*sin(4*pi*u+2*v)*belly);
+ let z=10+12*belly+f*(14+12*wave)*belly;
+ const sway=v*v*belly*(sin(phase-4.7*u-1.2*v)-sin(-4.7*u-1.2*v));
+ const flex=strain(u*U,v*V)*ease(0,.27,v);
+ return {x:x+15*sway+18*flex,y:y+9*sway+18*flex,z:Math.max(3,z+10*sway+(23*sin((u-.43)*10)+13)*flex)}
+}
+const nodes=new Map(),key=(i,j)=>i+','+j;
+function voidness(i,j){let u=(i-61)/8,v=(j-34)/11;return Math.hypot(u,v)+.085*sin(i*.72+j*.17)+.09*sin(j*.58-i*.28)}
+for(let j=0;j<=V;j++)for(let i=j%2;i<=U;i+=2){
+ let p=shape(i/U,j/V);let dx=i-61,dy=j-34,rr=Math.hypot(dx/8,dy/11);
+ let rim=exp(-((rr-1)**2)/.17),load=strain(i,j);
+ p.x+=.7*(r()-.5)+dx*.58*rim-dx*1.15*load*rim;
+ p.y+=1.7*(r()-.5)+dy*.59*rim-dy*.76*load*rim;
+ const hinge=ease(51,63,i)*ease(28,39,j)*rim*load;
+ p.z+=17*hinge;
+ nodes.set(key(i,j),{...p,i,j,load,active:voidness(i,j)>=1})
+}
+const edges=[],knots=[];
+for(const a of nodes.values())if(a.active){knots.push(a);for(let di of [-1,1]){
+ let b=nodes.get(key(a.i+di,a.j+1));if(b?.active)edges.push({a,b,di,t:r(),s:r()})
+}}
+function curve(fn,n=80){return Array.from({length:n+1},(_,i)=>fn(i/n))}
+function thread(a,b,w,col,bow=0){
+ let dx=b.x-a.x,dy=b.y-a.y,len=Math.hypot(dx,dy)||1;
+ g.beginPath();g.moveTo(a.x,a.y);g.quadraticCurveTo((a.x+b.x)/2-dy/len*bow,(a.y+b.y)/2+dx/len*bow,b.x,b.y);
+ g.lineWidth=w;g.strokeStyle=col;g.lineCap='round';g.stroke()
+}
+const floats=[.07,.183,.304,.438,.56,.685,.795,.906,.974];
+const patch=new Map(),repair=[];
+function repairNode(i,j){
+ const a=nodes.get(key(i,j));
+ if(a.active)return a;
+ const k=key(i,j);
+ if(!patch.has(k)){
+   const depth=clamp(1-Math.hypot((i-61)/8,(j-34)/11),0,1);
+   const stitchPull=strain(i,j);
+   patch.set(k,{x:a.x+2.7*sin(i*1.7+j*.6)*depth+7*depth*stitchPull,
+     y:a.y+depth*(8+2.5*sin(i*.7))*(1-.86*stitchPull),
+     z:a.z+depth*(3+12*stitchPull),load:stitchPull});
+ }
+ return patch.get(k);
+}
+let last=null;
+for(let j=19;j<35;j++)for(let i=48+(j%2);i<74;i+=2){
+ const a=nodes.get(key(i,j));
+ for(const di of [-1,1]){
+   const b=nodes.get(key(i+di,j+1));
+   if(!b||(a.active&&b.active)||j>33+.22*(i-61))continue;
+   const m=repairNode(i,j),n=repairNode(i+di,j+1);
+   repair.push({i,j,m,n,bow:(.45+1.3*hash(i+di,j))*(1-.76*n.load)});
+   if(!last||(!b.active&&j>=last.j&&i>57))last={b:n,j};
+ }
+}
+function p3(x,y,z){return {x,y,z}}
+function cubic(a,b,c,d,t){
+ const h=1-t;
+ return Object.fromEntries(['x','y','z'].map(k=>[k,h*h*h*a[k]+3*h*h*t*b[k]+3*h*t*t*c[k]+t*t*t*d[k]]));
+}
+const handFree=last.b;
+const swing=66*hang-8*backlash;
+const tip=p3(handFree.x+64+swing,handFree.y+121+23*pull-28*hang*hang,handFree.z+5+22*hang);
+const loopBottom=p3(handFree.x+48+38*hang,handFree.y+155-20*pull,handFree.z+11+8*hang);
+const looseCord=curve(t=>cubic(handFree,p3(handFree.x+4+31*pull,handFree.y+73,handFree.z+7),
+ p3(handFree.x+6+46*pull,handFree.y+169-17*pull,handFree.z+11),loopBottom,t),48)
+ .concat(curve(t=>cubic(loopBottom,p3(handFree.x+75+46*pull,handFree.y+142-13*pull,tip.z),
+ p3(handFree.x+36+45*hang,handFree.y+103+14*pull,tip.z),tip,t),30));
+const toolAngle=.53+hang*.68-backlash*.16;
+
+// Contact marks and wider penumbrae share the animated topology and one light vector.
+const project=p=>P(p.x+p.z*.75,p.y+p.z*1.32);
+function shadowMask(soft){
+ g=shadowLayer.getContext('2d');g.clearRect(0,0,W,H);
+ g.beginPath();
+ for(const {a,b} of edges){
+   if(!soft&&a.j>20&&a.i<79)continue;
+   const A=project(a),B=project(b);
+   g.moveTo(A.x,A.y);g.lineTo(B.x,B.y);
+ }
+ g.strokeStyle='#394e4a';g.lineWidth=soft?1.72:1.13;g.stroke();
+ if(soft){
+   path(curve(u=>project(shape(u,0))),'#475550',5);
+   path(curve(u=>project(shape(u,1))),'#3e504c',2.9);
+   for(const u of floats){const p=project(shape(u,0));dot(p.x,p.y,15,6,.08,'#3d4a46')}
+   for(const {m,n,bow} of repair)thread(project(m),project(n),1.7,'#65584a',bow);
+   path(looseCord.map(project),'#655345',1.95);
+   const p=project(tip);
+   g.save();g.translate(p.x,p.y);g.rotate(toolAngle);
+   path([P(0,-50),P(0,41)],'rgba(88,74,54,.63)',12);g.restore();
+ }
+ g=ctx;g.save();g.globalAlpha=soft?.39:.14;g.filter='blur('+(soft?3.55:1.36)*S+'px)';
+ g.drawImage(shadowLayer,0,0,W,H);g.restore();
+}
+shadowMask(true);shadowMask(false);
+const palette=['#254447','#2f4f50','#405a58','#203e44','#546861','#3a5353','#233e44','#627168'];
+for(let {a,b,di,t,s} of edges){let age=noise(a.i/8,a.j/9);let c=palette[Math.floor(clamp((age*.62+t*.38)*8+(di<0?-.85:.25),0,7))];
+ let w=(di<0?.94:.78)+.5*s+age*.25,load=(a.load+b.load)*.5;
+ let bow=(s-.27)*2.4*(1-.72*load);
+ w*=1-.12*load;
+ thread(a,b,w,c,bow);
+ let dx=b.x-a.x,dy=b.y-a.y,l=Math.hypot(dx,dy)||1;
+ for(let k=.09+t*.06;k<.98;k+=.135+s*.06){
+ let off=2*k*(1-k)*bow,px=mix(a.x,b.x,k)-dy/l*off,py=mix(a.y,b.y,k)+dx/l*off;
+ let light=clamp(.37+.16*age+.12*sin((a.z-16)*.10)+load*.13,.14,.79);
+ thread(P(px-.32,py-.24),P(px+dx/l*1.1+.16,py+dy/l*1.1-.3),.41,'rgba(229,218,179,'+light+')')}
+ if(s>.96){let p=P(mix(a.x,b.x,t),mix(a.y,b.y,t));thread(p,P(p.x+2.5*sin(t*19),p.y-2.4),.36,'#6c7566',.8)}
+}
+function rope(points,width,base,light){
+ path(points,base,width);let dist=0;
+ for(let i=1;i<points.length;i++){let a=points[i-1],b=points[i],dx=b.x-a.x,dy=b.y-a.y,l=Math.hypot(dx,dy);if(!l)continue;
+ let nx=-dy/l,ny=dx/l; for(;dist<l;dist+=width*.79){let x=a.x+dx*dist/l,y=a.y+dy*dist/l;
+ thread(P(x-nx*width*.37,y-ny*width*.37),P(x+nx*width*.21+dx/l*width*.43,y+ny*width*.21+dy/l*width*.43),width*.21,light,.2)}
+ dist-=l}
+}
+for(let a of knots){dot(a.x,a.y,1.72,1.12,-.66,'#354b49');thread(P(a.x-.75,a.y+.1),P(a.x+.18,a.y-.82),.51,'#b4b399',.25)}
+rope(curve(u=>shape(u,0),360),4.9,'#413f33','#b4a480');
+rope(curve(u=>shape(u,1),400),2.9,'#354a48','#8f9580');
+for(let side of [0,1])rope(curve(v=>shape(side,v)),2.4,'#354947','#918d78');
+function cork(u){
+ let p=shape(u,0),q=shape(u+.001,0),rot=Math.atan2(q.y-p.y,q.x-p.x)+.05*(r()-.5);
+ g.save();g.translate(p.x,p.y);g.rotate(rot);let w=12+r()*4,h=5.8+r()*2,poly=new Path2D();poly.moveTo(-w+2,-h);poly.quadraticCurveTo(-w-3,-h+1,-w,-1);poly.lineTo(-w+1,h-2);poly.quadraticCurveTo(-w+4,h+1,w-3,h-1);poly.quadraticCurveTo(w+3,h-1,w,-h+2);poly.quadraticCurveTo(w-1,-h-1,-w+2,-h);
+ let gr=g.createLinearGradient(0,-h,0,h);for(let [v,c] of [[0,'#d7b38a'],[.18,'#bf8656'],[.64,'#9c6244'],[1,'#5b493c']])gr.addColorStop(v,c);
+ g.fillStyle=gr;g.fill(poly);g.clip(poly);
+ for(let k=0;k<280;k++)dot((r()*2-1)*w,(r()*2-1)*h,.12+1.3*r()**3,.1+.45*r(),-.3,r()<.52?'rgba(73,52,43,.48)':'rgba(241,212,173,.51)');
+ for(let side of [-1,1]){let x=side*w*.78;rope([P(x,-h-1),P(x-1,h+1)],1.75,'#635c49','#cabc99')}
+ g.restore()
+}
+floats.forEach(cork);
+// A small iron hook at the load-bearing end.
+let pin=shape(1,0);g.save();g.translate(pin.x,pin.y);
+dot(4,3,6.1,4.7,-.4,'#777b6a');dot(3,1,4,3.6,0,'#433f33');
+rope(curve(t=>P(2+6*sin(t*pi*1.66),1+10*sin(t*pi)),28),3.5,'#5d5341','#aba28a');g.restore();
+const boundary=knots.filter(a=>[[-1,-1],[-1,1],[1,1],[1,-1]].some(([x,y])=>nodes.get(key(a.i+x,a.j+y))?.active===false));
+for(let a of boundary){if(r()<.52){
+ let dir=Math.atan2(34-a.j,61-a.i),dx=cos(dir),dy=sin(dir),len=2+r()**2*8;
+ let end=P(a.x+dx*len+a.load*1.8,a.y+dy*len+2-a.load*1.5);thread(a,end,1.15,'#435751',1.4);
+ for(let j=0;j<4;j++){
+   const x=2+2*r(), fan=2*r()-1,y=r()*2,bow=r()*1.5;
+   thread(end,P(end.x+dx*x+fan*(1-a.load*.55),end.y+dy*4+y),.38,j===2?'#a2a288':'#778171',bow*(1-a.load*.72));
+ }
+}}
+// Two twists in each half-hitch remain visible as slack leaves the repair.
+for(const {i,j,m,n,bow} of repair){
+ const points=curve(t=>P(mix(m.x,n.x,t),mix(m.y,n.y,t)+sin(t*pi)*bow),12);
+ rope(points,1.65,'#9c3f2a','#eead81');
+ const angle=Math.atan2(n.y-m.y,n.x-m.x);
+ dot(n.x,n.y,1.73,1.14,angle,'#864737');
+ thread(P(n.x-.88,n.y+.62),P(n.x+.64,n.y-.57),.53,'#efad83',.18);
+ if(hash(i,j)>.83){
+   thread(n,P(n.x+1.8*cos(angle-1),n.y+1.8*sin(angle-1)),.39,'#e8a17a',.31);
+ }
+}
+rope(looseCord,2.12,'#963f29','#f0ae83');
+{
+ // Boxwood netting needle, with an open fork and the working thread wound around its tongue.
+ g.save();g.translate(tip.x,tip.y);g.rotate(toolAngle);
+ let body=new Path2D('M 0 -55 Q 8 -46 7 -28 L 6 42 L 2 47 L 1 31 Q -1 28 -2 32 L -4 46 L -7 43 L -7 -27 Q -8 -44 0 -55 Z M 0 -45 Q -5 -38 -4 -15 L -2 -14 L 0 -33 L 2 -15 L 4 -15 Q 5 -37 0 -45 Z');
+ g.fillStyle='#705139';g.fill(body,'evenodd');g.save();g.clip(body,'evenodd');
+ let gr=g.createLinearGradient(-7,0,7,0);gr.addColorStop(0,'#ad8556');gr.addColorStop(.33,'#ddbb83');gr.addColorStop(.86,'#b68a56');gr.addColorStop(1,'#765638');g.fillStyle=gr;g.fillRect(-8,-57,16,104);
+ for(let k=0;k<50;k++){let x=r()*15-7,y=r()*88-46;thread(P(x,y),P(x+r()-.5,y+4+r()*18),.3,'rgba(88,60,32,.31)',.3)}g.restore();
+ for(let k=0;k<26;k++){let y=-13+k*1.37;rope([P(-7.05,y+1.9+r()),P(-3,y+1.7),P(5.9,y-.95+r())],1.9,k%4?'#af492d':'#983c28','#d78a5d')}
+ g.restore()}
+
+}
+window.DUR=8;
+window.render=(seconds)=>{
+  if(!Number.isFinite(seconds))throw new TypeError('Expected seconds');
+  const t=((seconds%window.DUR)+window.DUR)%window.DUR;
+  paintFrame(t*2*Math.PI/window.DUR);
+};
+window.READY=true;
+if(!params.has('render')){
+  window.render(0);
+  const control=document.createElement('label');control.textContent='时间 ';
+  const scrub=document.createElement('input');scrub.type='range';scrub.min=0;scrub.max=8;scrub.step=.04;scrub.value=0;
+  scrub.setAttribute('aria-label','动画时间');let frame=0;
+  scrub.oninput=()=>{cancelAnimationFrame(frame);frame=requestAnimationFrame(()=>window.render(Number(scrub.value)));};
+  control.append(scrub);document.body.append(control);
+}
+</script></html>
